@@ -157,7 +157,13 @@ function App() {
     }
 
     try {
-      const items = await generateImageDescriptionsWithText(apiKey, theme, finalTextStyle, count)
+      const items = await generateImageDescriptionsWithText(
+        apiKey,
+        theme,
+        finalTextStyle,
+        count,
+        uploadedCharacterImage ? '' : characterDescription
+      )
       setDescriptions(items)
       setProgress('文字描述生成完成，可以編輯後繼續')
     } catch (error) {

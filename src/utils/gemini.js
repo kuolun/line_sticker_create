@@ -41,10 +41,16 @@ export async function generateTextStyle(apiKey, theme, characterDescription) {
  * @param {string} theme - 主題說明
  * @param {string} textStyle - 文字風格描述
  * @param {number} count - 需要生成的圖片數量
+ * @param {string} characterDescription - 角色描述（上傳角色圖片時為空）
  * @returns {Promise<Array<{description: string, text: string}>>} 圖片描述和文字陣列
  */
-export async function generateImageDescriptionsWithText(apiKey, theme, textStyle, count) {
+export async function generateImageDescriptionsWithText(apiKey, theme, textStyle, count, characterDescription = '') {
   try {
+    const character = characterDescription.trim()
+    // 角色長相以角色圖片為準，描述不能自己編外觀，否則產圖時會蓋掉角色設定
+    const characterRule = character
+      ? `主角固定是「${character}」。描述中不可更改或新增主角的物種、毛色、服裝與配件`
+      : '主角的外觀以另外提供的角色圖片為準。描述中一律稱「主角」，不可寫出或猜測主角的物種、顏色、服裝與配件'
     const genAI = new GoogleGenerativeAI(apiKey)
     const model = genAI.getGenerativeModel({ model: 'gemini-3.1-pro-preview' })
 
@@ -58,7 +64,7 @@ export async function generateImageDescriptionsWithText(apiKey, theme, textStyle
 2. **所有文字內容絕對不能重複，每個文字必須完全唯一**（例如：不能有「飛越越」和「飛越」這樣的重複，不能有「沒問題」出現兩次）
 3. 文字內容不能有重複的字詞、短語或相似表達
 4. 風格要適合 LINE 貼圖（可愛、簡潔、表情豐富）
-5. 人物或角色要保持一致性（如果是角色貼圖）
+5. **角色一致性**：${characterRule}。每個描述只寫表情、動作、情境與手持道具
 6. 每張貼圖應該有不同的表情、動作或情境
 7. 描述要簡潔明確，適合用於圖片生成
 8. 每張貼圖需要添加簡短的文字（1-5個字），文字要符合貼圖的情境和表情，並遵循文字風格：${textStyle}
@@ -133,6 +139,7 @@ export async function generateImageDescriptionsWithText(apiKey, theme, textStyle
 3. 每個文字必須完全唯一
 4. 文字長度 1-5 個字
 5. 遵循文字風格：${textStyle}
+6. ${characterRule}
 
 以 JSON 格式輸出：[{"description": "描述", "text": "文字"}, ...]`
       
