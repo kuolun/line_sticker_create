@@ -10,7 +10,7 @@ import { GoogleGenerativeAI } from '@google/generative-ai'
 export async function generateTextStyle(apiKey, theme, characterDescription) {
   try {
     const genAI = new GoogleGenerativeAI(apiKey)
-    const model = genAI.getGenerativeModel({ model: 'gemini-3-pro-preview' })
+    const model = genAI.getGenerativeModel({ model: 'gemini-3.1-pro-preview' })
 
     const prompt = `你是一個專業的 LINE 貼圖設計師。根據以下資訊，生成文字風格描述。
 
@@ -46,7 +46,7 @@ export async function generateTextStyle(apiKey, theme, characterDescription) {
 export async function generateImageDescriptionsWithText(apiKey, theme, textStyle, count) {
   try {
     const genAI = new GoogleGenerativeAI(apiKey)
-    const model = genAI.getGenerativeModel({ model: 'gemini-3-pro-preview' })
+    const model = genAI.getGenerativeModel({ model: 'gemini-3.1-pro-preview' })
 
     const prompt = `你是一個專業的 LINE 貼圖設計師。根據以下主題和文字風格，生成 ${count} 個不同的貼圖圖片描述和要添加的文字。
 

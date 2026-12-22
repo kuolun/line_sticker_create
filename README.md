@@ -38,8 +38,8 @@
 - **React 18** - 前端框架
 - **Vite** - 構建工具
 - **Google Gemini API** - AI 圖片生成和文字生成
-  - **gemini-3-pro-preview** - 用於生成文字描述
-  - **gemini-3-pro-image-preview** (Nano Banana Pro) - 用於生成實際圖片
+  - **gemini-3.1-pro-preview** - 用於生成文字描述
+  - **gemini-nano-banana-3** (Nano Banana 3) - 用於生成實際圖片
 - **Canvas API** - 圖片處理（8宮格組合、裁切、去背）
 - **JSZip** - ZIP 檔案打包
 
@@ -130,7 +130,7 @@ npm run dev
 
 ### 圖片生成
 
-- 使用 **Gemini 3 Pro Image Preview** 模型生成圖片
+- 使用 **Nano Banana 3** 模型生成圖片
 - 生成的圖片為白色背景（非透明）
 - 使用內建去背功能將白色背景轉為透明
 

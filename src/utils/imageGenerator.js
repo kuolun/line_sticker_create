@@ -1,7 +1,7 @@
 import { GoogleGenerativeAI } from '@google/generative-ai'
 
 /**
- * 使用 Gemini 3 Pro Image Preview 模型生成 LINE 貼圖風格的圖片
+ * 使用 Nano Banana 3 模型生成 LINE 貼圖風格的圖片
  * 
  * @param {string} apiKey - Gemini API Key
  * @param {string} description - 圖片描述
@@ -22,7 +22,7 @@ export async function generateStickerImage(apiKey, description, theme, index = 0
 }
 
 /**
- * 使用 Gemini 3 Pro Image Preview 生成圖片
+ * 使用 Nano Banana 3 生成圖片
  */
 async function generateImageWithGemini(apiKey, description, theme, index, width, height) {
   // 直接使用 REST API，因為圖片生成可能需要專門的端點
@@ -31,7 +31,7 @@ async function generateImageWithGemini(apiKey, description, theme, index, width,
 
 /**
  * 使用 REST API 調用 Gemini 圖片生成
- * 使用 gemini-3-pro-image-preview 模型
+ * 使用 gemini-nano-banana-3 模型
  */
 async function generateImageViaREST(apiKey, description, theme, index, width, height) {
   // 構建適合 LINE 貼圖的詳細 prompt
@@ -58,7 +58,7 @@ Generate the image exactly as specified with transparent background.`
   try {
     // 使用 Google Generative AI 的圖片生成 REST API 端點
     const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-pro-image-preview:generateContent?key=${apiKey}`,
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-nano-banana-3:generateContent?key=${apiKey}`,
       {
         method: 'POST',
         headers: {
@@ -71,10 +71,7 @@ Generate the image exactly as specified with transparent background.`
             }]
           }],
           generationConfig: {
-            temperature: 0.8,
-            topK: 40,
-            topP: 0.95,
-            maxOutputTokens: 2048,
+            responseModalities: ['TEXT', 'IMAGE'],
           }
         })
       }

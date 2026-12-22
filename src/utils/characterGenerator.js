@@ -1,5 +1,10 @@
 import { GoogleGenerativeAI } from '@google/generative-ai'
 
+// 從 Data URL 取出圖片格式（模型輸出可能是 JPEG，不能一律當 PNG）
+function getMimeType(dataUrl) {
+  return /^data:([^;,]+)/.exec(dataUrl)?.[1] || 'image/png'
+}
+
 /**
  * 生成角色圖片（白色背景）
  * @param {string} apiKey - Gemini API Key
@@ -9,7 +14,7 @@ import { GoogleGenerativeAI } from '@google/generative-ai'
  */
 export async function generateCharacter(apiKey, theme, uploadedImage = null) {
   const genAI = new GoogleGenerativeAI(apiKey)
-  const model = genAI.getGenerativeModel({ model: 'gemini-3-pro-image-preview' })
+  const model = genAI.getGenerativeModel({ model: 'gemini-nano-banana-3' })
 
   // 清理主題，避免觸發安全過濾
   const cleanTheme = theme.trim()
@@ -46,7 +51,7 @@ Design Requirements:
       const base64Data = uploadedImage.split(',')[1]
       contents[0].parts.push({
         inlineData: {
-          mimeType: 'image/png',
+          mimeType: getMimeType(uploadedImage),
           data: base64Data
         }
       })
@@ -59,7 +64,7 @@ Design Requirements:
     let response
     try {
       response = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-pro-image-preview:generateContent?key=${apiKey}`,
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-nano-banana-3:generateContent?key=${apiKey}`,
         {
           method: 'POST',
           headers: {
@@ -68,10 +73,8 @@ Design Requirements:
           body: JSON.stringify({
             contents,
             generationConfig: {
-              temperature: 0.8,
-              topK: 40,
-              topP: 0.95,
-              maxOutputTokens: 2048,
+              responseModalities: ['TEXT', 'IMAGE'],
+              imageConfig: { aspectRatio: '1:1', background: 'OPAQUE' },
             }
           }),
           signal: controller.signal
@@ -125,7 +128,7 @@ Design Requirements:
       if (candidate.content && candidate.content.parts) {
         for (const part of candidate.content.parts) {
           // 檢查內聯圖片數據
-          if (part.inlineData) {
+          if (part.inlineData && !part.thought) {
             return `data:${part.inlineData.mimeType || 'image/png'};base64,${part.inlineData.data}`
           }
           // 檢查圖片 URL
@@ -187,7 +190,7 @@ Design Requirements:
  */
 export async function generateMainImage(apiKey, characterImageDataUrl, theme) {
   const genAI = new GoogleGenerativeAI(apiKey)
-  const model = genAI.getGenerativeModel({ model: 'gemini-3-pro-image-preview' })
+  const model = genAI.getGenerativeModel({ model: 'gemini-nano-banana-3' })
 
   // 清理主題
   const cleanTheme = theme.trim()
@@ -252,7 +255,6 @@ OUTPUT: Generate a cute, friendly, cartoon-style main image for the sticker pack
     }
 
     // 構建請求體
-    // 注意：根據最初可用的版本，應該包含 maxOutputTokens
     const requestBody = {
       contents: [{
         parts: [
@@ -261,24 +263,22 @@ OUTPUT: Generate a cute, friendly, cartoon-style main image for the sticker pack
           },
           {
             inlineData: {
-              mimeType: 'image/png',
+              mimeType: getMimeType(characterImageDataUrl),
               data: base64Data
             }
           }
         ]
       }],
       generationConfig: {
-        temperature: 0.8,
-        topK: 40,
-        topP: 0.95,
-        maxOutputTokens: 2048,
+        responseModalities: ['TEXT', 'IMAGE'],
+        imageConfig: { aspectRatio: '1:1', background: 'OPAQUE' },
       }
     }
     
     console.log('發送圖片生成請求:', {
       promptLength: prompt.length,
       base64Length: base64Data.length,
-      model: 'gemini-3-pro-image-preview'
+      model: 'gemini-nano-banana-3'
     })
 
     // 添加超時控制（60秒）
@@ -288,7 +288,7 @@ OUTPUT: Generate a cute, friendly, cartoon-style main image for the sticker pack
     let response
     try {
       response = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-pro-image-preview:generateContent?key=${apiKey}`,
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-nano-banana-3:generateContent?key=${apiKey}`,
         {
           method: 'POST',
           headers: {
@@ -346,7 +346,7 @@ OUTPUT: Generate a cute, friendly, cartoon-style main image for the sticker pack
       if (candidate.content && candidate.content.parts) {
         for (const part of candidate.content.parts) {
           // 檢查內聯圖片數據
-          if (part.inlineData) {
+          if (part.inlineData && !part.thought) {
             return `data:${part.inlineData.mimeType || 'image/png'};base64,${part.inlineData.data}`
           }
           // 檢查圖片 URL
@@ -408,7 +408,7 @@ OUTPUT: Generate a cute, friendly, cartoon-style main image for the sticker pack
  */
 export async function generateTabImage(apiKey, characterImageDataUrl, theme) {
   const genAI = new GoogleGenerativeAI(apiKey)
-  const model = genAI.getGenerativeModel({ model: 'gemini-3-pro-image-preview' })
+  const model = genAI.getGenerativeModel({ model: 'gemini-nano-banana-3' })
 
   // 清理主題
   const cleanTheme = theme.trim()
@@ -430,7 +430,7 @@ Technical Requirements:
 1. Use the FICTIONAL character design from the reference illustration as the main focus
 2. Maintain visual consistency with the reference character artwork
 3. **DO NOT add any text** - this is a tab image without text or words
-4. Clean and simple background (solid, high-contrast, distinct from character)
+4. Pure white background (solid #FFFFFF, no colored backdrop, no frame) to allow automatic background removal
 5. **EXACT dimensions: 96px width × 74px height** (must be exactly 96×74 pixels)
 6. Target Aspect Ratio: 4:3 (Landscape) - COMPOSITION MUST FIT LANDSCAPE RATIO
 7. Character should be the main and central element, clearly visible
@@ -474,7 +474,6 @@ OUTPUT: Generate a cute, friendly, cartoon-style tab image for the sticker pack.
     }
 
     // 構建請求體
-    // 注意：根據最初可用的版本，應該包含 maxOutputTokens
     const requestBody = {
       contents: [{
         parts: [
@@ -483,24 +482,22 @@ OUTPUT: Generate a cute, friendly, cartoon-style tab image for the sticker pack.
           },
           {
             inlineData: {
-              mimeType: 'image/png',
+              mimeType: getMimeType(characterImageDataUrl),
               data: base64Data
             }
           }
         ]
       }],
       generationConfig: {
-        temperature: 0.8,
-        topK: 40,
-        topP: 0.95,
-        maxOutputTokens: 2048,
+        responseModalities: ['TEXT', 'IMAGE'],
+        imageConfig: { aspectRatio: '4:3', background: 'OPAQUE' },
       }
     }
     
     console.log('發送圖片生成請求:', {
       promptLength: prompt.length,
       base64Length: base64Data.length,
-      model: 'gemini-3-pro-image-preview'
+      model: 'gemini-nano-banana-3'
     })
 
     // 添加超時控制（60秒）
@@ -510,7 +507,7 @@ OUTPUT: Generate a cute, friendly, cartoon-style tab image for the sticker pack.
     let response
     try {
       response = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-pro-image-preview:generateContent?key=${apiKey}`,
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-nano-banana-3:generateContent?key=${apiKey}`,
         {
           method: 'POST',
           headers: {
@@ -568,7 +565,7 @@ OUTPUT: Generate a cute, friendly, cartoon-style tab image for the sticker pack.
       if (candidate.content && candidate.content.parts) {
         for (const part of candidate.content.parts) {
           // 檢查內聯圖片數據
-          if (part.inlineData) {
+          if (part.inlineData && !part.thought) {
             return `data:${part.inlineData.mimeType || 'image/png'};base64,${part.inlineData.data}`
           }
           // 檢查圖片 URL
@@ -773,17 +770,15 @@ Generate the complete 8-grid image with STRICT adherence to cell boundaries. Eac
           },
           {
             inlineData: {
-              mimeType: 'image/png',
+              mimeType: getMimeType(characterImageDataUrl),
               data: base64Data
             }
           }
         ]
       }],
       generationConfig: {
-        temperature: 0.8,
-        topK: 40,
-        topP: 0.95,
-        maxOutputTokens: 2048,
+        responseModalities: ['TEXT', 'IMAGE'],
+        imageConfig: { aspectRatio: '9:16', background: 'OPAQUE' },
       }
     }
     
@@ -799,7 +794,7 @@ Generate the complete 8-grid image with STRICT adherence to cell boundaries. Eac
     let response
     try {
       response = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-pro-image-preview:generateContent?key=${apiKey}`,
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-nano-banana-3:generateContent?key=${apiKey}`,
         {
           method: 'POST',
           headers: {
@@ -854,7 +849,7 @@ Generate the complete 8-grid image with STRICT adherence to cell boundaries. Eac
       
       if (candidate.content && candidate.content.parts) {
         for (const part of candidate.content.parts) {
-          if (part.inlineData) {
+          if (part.inlineData && !part.thought) {
             return `data:${part.inlineData.mimeType || 'image/png'};base64,${part.inlineData.data}`
           }
           if (part.image && part.image.url) {
@@ -1003,7 +998,6 @@ Final Verification:
     }
 
     // 構建請求體
-    // 注意：根據最初可用的版本，應該包含 maxOutputTokens
     const requestBody = {
       contents: [{
         parts: [
@@ -1012,24 +1006,22 @@ Final Verification:
           },
           {
             inlineData: {
-              mimeType: 'image/png',
+              mimeType: getMimeType(characterImageDataUrl),
               data: base64Data
             }
           }
         ]
       }],
       generationConfig: {
-        temperature: 0.8,
-        topK: 40,
-        topP: 0.95,
-        maxOutputTokens: 2048,
+        responseModalities: ['TEXT', 'IMAGE'],
+        imageConfig: { aspectRatio: '5:4', background: 'OPAQUE' },
       }
     }
     
     console.log('發送圖片生成請求:', {
       promptLength: prompt.length,
       base64Length: base64Data.length,
-      model: 'gemini-3-pro-image-preview'
+      model: 'gemini-nano-banana-3'
     })
 
     // 添加超時控制（60秒）
@@ -1039,7 +1031,7 @@ Final Verification:
     let response
     try {
       response = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-pro-image-preview:generateContent?key=${apiKey}`,
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-nano-banana-3:generateContent?key=${apiKey}`,
         {
           method: 'POST',
           headers: {
@@ -1097,7 +1089,7 @@ Final Verification:
       if (candidate.content && candidate.content.parts) {
         for (const part of candidate.content.parts) {
           // 檢查內聯圖片數據
-          if (part.inlineData) {
+          if (part.inlineData && !part.thought) {
             return `data:${part.inlineData.mimeType || 'image/png'};base64,${part.inlineData.data}`
           }
           // 檢查圖片 URL
