@@ -1,4 +1,5 @@
 import { GoogleGenerativeAI } from '@google/generative-ai'
+import { isFreeTierError } from './apiError'
 
 /**
  * 生成文字風格描述（如果未提供）
@@ -31,6 +32,8 @@ export async function generateTextStyle(apiKey, theme, characterDescription) {
     return response.text().trim()
   } catch (error) {
     console.error('生成文字風格失敗:', error)
+    // 金鑰沒開通付費時後面每一步都會失敗，要直接告訴使用者，不能用預設值帶過
+    if (isFreeTierError(error)) throw error
     return '可愛簡潔的風格，文字清晰易讀'
   }
 }

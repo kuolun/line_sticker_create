@@ -4,6 +4,7 @@ import { generateImageDescriptionsWithText, generateTextStyle } from './utils/ge
 import { generateCharacter, generateStickerWithText, generateMainImage, generateTabImage, generateGrid8Image } from './utils/characterGenerator'
 import { createGrid8, splitGrid8, removeBackgroundSimple, fileToDataURL, resizeImage } from './utils/imageUtils'
 import { downloadAsZip } from './utils/zipDownloader'
+import { describeError } from './utils/apiError'
 
 function App() {
   // 步驟 1: API Key
@@ -77,7 +78,7 @@ function App() {
       setProgress('角色生成完成，請確認是否符合要求')
     } catch (error) {
       console.error('生成角色失敗:', error)
-      alert(`生成角色失敗: ${error.message}`)
+      alert(`生成角色失敗: ${describeError(error)}`)
       setProgress('')
     } finally {
       setGeneratingCharacter(false)
@@ -110,7 +111,7 @@ function App() {
       setProgress('文字風格描述生成完成，可以編輯後繼續')
     } catch (error) {
       console.error('生成文字風格失敗:', error)
-      alert(`生成文字風格失敗: ${error.message}`)
+      alert(`生成文字風格失敗: ${describeError(error)}`)
       setProgress('')
     } finally {
       setGeneratingTextStyle(false)
@@ -168,7 +169,7 @@ function App() {
       setProgress('文字描述生成完成，可以編輯後繼續')
     } catch (error) {
       console.error('生成描述失敗:', error)
-      alert(`生成描述失敗: ${error.message}`)
+      alert(`生成描述失敗: ${describeError(error)}`)
       setProgress('')
     } finally {
       setGeneratingDescriptions(false)
@@ -297,7 +298,7 @@ function App() {
       setProgress('去背完成，請調整去背程度後點擊「下一步」進行裁切')
     } catch (error) {
       console.error('生成失敗:', error)
-      alert(`生成失敗: ${error.message}`)
+      alert(`生成失敗: ${describeError(error)}`)
       setProgress('')
     } finally {
       setLoading(false)
@@ -320,7 +321,7 @@ function App() {
       setProgress('去背已更新')
     } catch (error) {
       console.error('去背處理失敗:', error)
-      alert(`去背處理失敗: ${error.message}`)
+      alert(`去背處理失敗: ${describeError(error)}`)
     } finally {
       setProcessingBackground(false)
     }
@@ -391,7 +392,7 @@ function App() {
       setProgress('完成！所有貼圖已生成，可以下載了')
     } catch (error) {
       console.error('處理失敗:', error)
-      alert(`處理失敗: ${error.message}`)
+      alert(`處理失敗: ${describeError(error)}`)
       setProgress('')
     } finally {
       setLoading(false)
@@ -416,7 +417,7 @@ function App() {
       await downloadAsZip(imagesForDownload, mainImage, tabImage, theme)
     } catch (error) {
       console.error('下載失敗:', error)
-      alert(`下載失敗: ${error.message}`)
+      alert(`下載失敗: ${describeError(error)}`)
     }
   }
 
@@ -443,6 +444,9 @@ function App() {
             >
               申請 API Key
             </button>
+            <p className="form-hint">
+              需要已開通付費的 API Key，免費版的 Key 無法使用。費用由 Google 向 Key 的擁有者收取，每產生一張圖約 0.034 美元（一張圖含 8 張貼圖）。
+            </p>
           </div>
         </div>
 
