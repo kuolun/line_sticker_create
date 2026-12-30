@@ -28,6 +28,9 @@ export function describeChanges({ source, apng, changes }) {
   if (changes.colors) {
     notes.push(`顏色減少到 ${changes.colors} 色：不減的話檔案會超過 1MB。`)
   }
+  if (changes.shrunk) {
+    notes.push(`尺寸縮小到 ${apng.width}×${apng.height}：只減少顏色還是超過 1MB，所以改用 LINE 允許的最小尺寸。`)
+  }
   if (source.damaged) {
     notes.push('這個 GIF 檔不完整，只轉了讀得到的部分。如果動作少了一段，請重新下載原檔再轉一次。')
   }

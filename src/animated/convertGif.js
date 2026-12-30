@@ -6,7 +6,7 @@ import { LINE_SPEC, checkSpec } from './lineSpec.js'
 import { ConvertError } from './convertError.js'
 import { parseGif, forEachFrame } from './gifDecoder.js'
 import { planTimeline } from './timeline.js'
-import { fitSize, createResizer } from './resize.js'
+import { fitSize, smallestSize, createResizer } from './resize.js'
 import { exactPalette, reduceColors } from './palette.js'
 import { encodeApng, inspectApng } from './apng.js'
 
@@ -28,15 +28,21 @@ export function convertGif(bytes, onProgress = () => {}) {
   }
 
   const plan = planTimeline(pictures.map((picture) => picture.duration))
-  const size = fitSize(box.width, box.height)
 
-  // 第二趟：只把選中的幀縮成 LINE 尺寸
-  const frames = render(gif, pictures, plan, box, size, (ratio) => onProgress(35 + ratio * 25))
-  if (frames.every((frame) => isSame(frame, frames[0]))) {
-    throw new ConvertError('縮到貼圖尺寸後，每一幀看起來都一樣。LINE 會直接擋下這種檔案，請換一個動作大一點的 GIF。')
+  // 第二趟：只把選中的幀縮成 LINE 尺寸，再寫成檔案
+  const makeFile = (size, from, to) => {
+    const report = (ratio) => onProgress(from + ratio * (to - from))
+    const frames = render(gif, pictures, plan, box, size, (ratio) => report(ratio * 0.4))
+    return encode(frames, plan, size, (ratio) => report(0.4 + ratio * 0.6))
   }
+  const largest = fitSize(box.width, box.height)
+  const smallest = smallestSize(largest)
+  let output = makeFile(largest, 35, 85)
+  // 顏色降到最少還是超過 1MB，才犧牲尺寸
+  const shrunk = output.file.length > LINE_SPEC.maxBytes && smallest.width < largest.width
+  if (shrunk) output = makeFile(smallest, 85, 100)
 
-  const { file, colors } = encode(frames, plan, size, (ratio) => onProgress(60 + ratio * 40))
+  const { file, colors } = output
   const apng = inspectApng(file)
 
   return {
@@ -57,6 +63,7 @@ export function convertGif(bytes, onProgress = () => {}) {
       usedPictures: new Set(plan.slots.map((slot) => slot.frame)).size,
       pictures: pictures.length,
       colors, // null 代表沒有降色
+      shrunk,
       opaque
     }
   }
@@ -118,6 +125,7 @@ function render(gif, pictures, plan, box, size, onProgress) {
 }
 
 function encode(frames, plan, size, onProgress) {
+  checkMoving(frames)
   const options = {
     ...size,
     delays: plan.slots.map((slot) => slot.delayMs),
@@ -133,13 +141,16 @@ function encode(frames, plan, size, onProgress) {
   for (let i = 0; i < COLOR_STEPS.length; i++) {
     onProgress((i + 1) / (COLOR_STEPS.length + 1))
     const isLast = i === COLOR_STEPS.length - 1
-    file = encodeApng({
-      ...options,
-      ...reduceColors(frames, COLOR_STEPS[i]),
-      maxBytes: isLast ? Infinity : LINE_SPEC.maxBytes
-    })
+    const reduced = reduceColors(frames, COLOR_STEPS[i])
+    checkMoving(reduced.frames)
+    file = encodeApng({ ...options, ...reduced, maxBytes: isLast ? Infinity : LINE_SPEC.maxBytes })
     if (file) return { file, colors: COLOR_STEPS[i] }
   }
+}
+
+function checkMoving(frames) {
+  if (frames.some((frame) => !isSame(frame, frames[0]))) return
+  throw new ConvertError('縮到貼圖尺寸後，每一幀看起來都一樣。LINE 會直接擋下這種檔案，請換一個動作大一點的 GIF。')
 }
 
 function isSame(a, b) {

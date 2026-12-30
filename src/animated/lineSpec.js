@@ -29,7 +29,7 @@ export function checkSpec(apng) {
     {
       label: '尺寸',
       value: `${width}×${height}`,
-      rule: `${s.maxWidth}×${s.maxHeight} 以內，至少一邊 ${s.minOneSide}`,
+      rule: `${s.maxWidth}×${s.maxHeight} 以內，至少一邊 ${s.minOneSide} 以上`,
       ok: width <= s.maxWidth && height <= s.maxHeight && (width >= s.minOneSide || height >= s.minOneSide)
     },
     {
@@ -59,7 +59,8 @@ export function checkSpec(apng) {
   ]
 }
 
+/** 和上面的上限用同一種算法（1MB = 1,000,000 位元組），才不會出現「997 KB 卻超過 1MB」 */
 export function formatBytes(bytes) {
-  if (bytes < 1024 * 1024) return `${Math.ceil(bytes / 1024)} KB`
-  return `${(bytes / 1024 / 1024).toFixed(1)} MB`
+  if (bytes < 1000000) return `${Math.ceil(bytes / 1000)} KB`
+  return `${(Math.ceil(bytes / 10000) / 100).toFixed(2)} MB`
 }

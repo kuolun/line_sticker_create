@@ -1,13 +1,14 @@
 import pako from 'pako'
 
 /**
- * 組出測試用的 GIF（不壓縮的 LZW，結構簡單、方便對答案）
+ * 組出測試用的 GIF（不壓縮的 LZW，結構簡單、方便對答案）。colors 最多 4 色，或剛好 256 色
  * frames: [{ pixels: 色盤編號陣列, rect: [x, y, 寬, 高], delay: 百分之一秒, disposal, transparent, interlaced }]
  */
 export function makeGif(width, height, colors, frames) {
   const u16 = (value) => [value & 255, value >> 8]
-  const palette = Array.from({ length: 4 }, (_, i) => colors[i] || [0, 0, 0]).flat()
-  const bytes = [...Buffer.from('GIF89a'), ...u16(width), ...u16(height), 0x81, 0, 0, ...palette]
+  const depth = colors.length > 4 ? 8 : 2 // 色盤編號用幾位元
+  const palette = Array.from({ length: 2 ** depth }, (_, i) => colors[i] || [0, 0, 0]).flat()
+  const bytes = [...Buffer.from('GIF89a'), ...u16(width), ...u16(height), 0x80 | (depth - 1), 0, 0, ...palette]
 
   for (const frame of frames) {
     const [x, y, w, h] = frame.rect || [0, 0, width, height]
@@ -19,8 +20,8 @@ export function makeGif(width, height, colors, frames) {
     )
     const rows = Array.from({ length: h }, (_, row) => frame.pixels.slice(row * w, (row + 1) * w))
     const order = frame.interlaced ? interlacedOrder(h) : rows.map((_, row) => row)
-    const data = plainLzw(order.flatMap((row) => rows[row]))
-    bytes.push(2)
+    const data = plainLzw(order.flatMap((row) => rows[row]), depth)
+    bytes.push(depth)
     for (let i = 0; i < data.length; i += 255) bytes.push(Math.min(255, data.length - i), ...data.slice(i, i + 255))
     bytes.push(0)
   }
@@ -35,25 +36,26 @@ function interlacedOrder(height) {
   return order
 }
 
-function plainLzw(pixels) {
+function plainLzw(pixels, depth) {
+  const clear = 2 ** depth
   const bytes = []
   let bits = 0
   let bitCount = 0
   const put = (code) => {
     bits |= code << bitCount
-    bitCount += 3
+    bitCount += depth + 1
     while (bitCount >= 8) {
       bytes.push(bits & 255)
       bits >>= 8
       bitCount -= 8
     }
   }
-  put(4)
+  put(clear)
   pixels.forEach((pixel, i) => {
     put(pixel)
-    if (i % 2 === 1) put(4) // 一直清空字典，代碼就固定是 3 位元
+    if (i % 2 === 1) put(clear) // 一直清空字典，代碼長度就不會變
   })
-  put(5)
+  put(clear + 1)
   if (bitCount > 0) bytes.push(bits & 255)
   return bytes
 }

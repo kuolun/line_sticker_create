@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { parseGif, forEachFrame } from '../src/animated/gifDecoder.js'
 import { planTimeline } from '../src/animated/timeline.js'
-import { fitSize } from '../src/animated/resize.js'
+import { fitSize, smallestSize } from '../src/animated/resize.js'
 import { reduceColors } from '../src/animated/palette.js'
 import { encodeApng, inspectApng, makeEndlessCopy } from '../src/animated/apng.js'
 import { convertGif } from '../src/animated/convertGif.js'
@@ -104,6 +104,11 @@ test('尺寸：永遠在 320×270 以內、至少一邊 270、寬高是偶數；
       const size = fitSize(width, height)
       assert.ok(size.width <= 320 && size.height <= 270 && (size.width >= 270 || size.height >= 270), `${width}×${height}`)
       assert.ok(size.width % 2 === 0 && size.height % 2 === 0)
+
+      const small = smallestSize(size)
+      assert.equal(Math.max(small.width, small.height), 270)
+      assert.ok(small.width <= size.width && small.height <= size.height, `${width}×${height}`)
+      assert.ok(small.width % 2 === 0 && small.height % 2 === 0)
     }
   }
   assert.deepEqual(fitSize(300, 200), { width: 300, height: 200 })
@@ -141,6 +146,17 @@ test('轉檔：幀數不夠會補，而且補的幀在檔案裡真的算一幀',
   assert.equal(apng.frameCount, 5)
   assert.equal(apng.loopMs, 2000)
   assert.equal(decodeApng(file).frames.length, 5)
+})
+
+test('轉檔：減色還是超過 1MB，就再縮小尺寸', () => {
+  const random = makeRandom(3)
+  const byte = () => Math.floor(random() * 256)
+  const colors = Array.from({ length: 256 }, () => [byte(), byte(), byte()])
+  const noise = Array.from({ length: 20 }, () => ({ pixels: Array.from({ length: 320 * 270 }, byte) }))
+  const { file, apng, checks, changes } = convertGif(makeGif(320, 270, colors, noise))
+  assert.ok(file.length <= 1000000 && checks.every((check) => check.ok))
+  assert.ok(changes.colors && changes.shrunk)
+  assert.deepEqual([apng.width, apng.height], [270, 228])
 })
 
 test('轉檔：不會動的 GIF 要擋下來並說明原因', () => {

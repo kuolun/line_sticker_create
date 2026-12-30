@@ -13,8 +13,16 @@ export function fitSize(width, height) {
   const fits = width <= maxWidth && height <= maxHeight
   if (isEven && fits && (width >= minOneSide || height >= minOneSide)) return { width, height }
 
-  // LINE 顯示時會再縮小，寬高用偶數才不會糊
-  const scale = Math.min(maxWidth / width, maxHeight / height)
+  return scaleToEven(width, height, Math.min(maxWidth / width, maxHeight / height))
+}
+
+/** 檔案太大時用：縮到 LINE 允許的最小尺寸（長邊 270）。已經是最小時尺寸不變 */
+export function smallestSize({ width, height }) {
+  return scaleToEven(width, height, LINE_SPEC.minOneSide / Math.max(width, height))
+}
+
+/** LINE 顯示時會再縮小，寬高用偶數才不會糊 */
+function scaleToEven(width, height, scale) {
   const toEven = (value) => Math.max(2, Math.round(value / 2) * 2)
   return { width: toEven(width * scale), height: toEven(height * scale) }
 }
