@@ -1,0 +1,46 @@
+.mode-tabs {
+  display: flex;
+  gap: 12px;
+  padding: 0 20px;
+}
+
+.mode-tab {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 14px 12px;
+  border: 1.5px solid #dee2e6;
+  border-radius: 14px;
+  background: #ffffff;
+  color: #6c757d;
+  font-family: inherit;
+  font-size: 0.9em;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.mode-tab strong {
+  color: #2c3e50;
+  font-size: 1.2em;
+}
+
+.mode-tab:hover {
+  border-color: #4a90e2;
+}
+
+.mode-tab[aria-current='page'] {
+  border-color: #4a90e2;
+  background: #4a90e2;
+  color: #ffffff;
+}
+
+.mode-tab[aria-current='page'] strong {
+  color: #ffffff;
+}
+
+@media (max-width: 768px) {
+  .mode-tabs {
+    padding: 0;
+  }
+}

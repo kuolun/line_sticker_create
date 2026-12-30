@@ -1,0 +1,196 @@
+.animated-intro {
+  margin-bottom: 20px;
+  color: #495057;
+  line-height: 1.7;
+}
+
+.drop-area {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 40px 20px;
+  border: 2px dashed #b8cbe0;
+  border-radius: 12px;
+  background: #fafbfc;
+  color: #6c757d;
+  text-align: center;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.drop-area strong {
+  color: #357abd;
+  font-size: 1.1em;
+}
+
+.drop-area:hover,
+.drop-area:focus-within,
+.drop-area.is-dragging {
+  border-color: #4a90e2;
+  background: #f0f6fd;
+}
+
+/* 拖曳經過文字時不要閃爍 */
+.drop-area strong,
+.drop-area span {
+  pointer-events: none;
+}
+
+/* 看不到但仍然可以用鍵盤操作 */
+.drop-area-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+}
+
+.animated-compare {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 24px;
+  margin: 20px 0;
+}
+
+.animated-compare figure {
+  flex: 1 1 280px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+}
+
+.animated-compare figcaption {
+  margin-bottom: 10px;
+  color: #495057;
+  font-weight: 500;
+}
+
+.animated-compare img {
+  max-width: 100%;
+  max-height: 320px;
+  border-radius: 0;
+}
+
+.animated-file-info {
+  margin-top: 10px;
+  color: #6c757d;
+  font-size: 0.9em;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.spec-table {
+  width: 100%;
+  margin: 24px 0;
+  border-collapse: collapse;
+  color: #495057;
+  font-size: 0.95em;
+}
+
+.spec-table th,
+.spec-table td {
+  padding: 10px 12px;
+  border-bottom: 1px solid #e8ecef;
+  text-align: left;
+  font-weight: 400;
+}
+
+.spec-table thead th {
+  color: #6c757d;
+  font-size: 0.9em;
+}
+
+.spec-table tbody th {
+  white-space: nowrap;
+}
+
+.spec-table .is-ok th {
+  color: #2b7d4a;
+  font-weight: 600;
+}
+
+.spec-table .is-bad th,
+.spec-table .is-bad td {
+  color: #c0392b;
+  font-weight: 600;
+}
+
+.animated-warning,
+.animated-error {
+  margin: 16px 0;
+  padding: 14px 18px;
+  border-radius: 10px;
+  line-height: 1.7;
+}
+
+.animated-error strong {
+  overflow-wrap: anywhere;
+}
+
+.animated-warning {
+  background: #fff8e1;
+  color: #7a5b00;
+}
+
+.animated-error {
+  background: #fdecea;
+  color: #a5281b;
+}
+
+.animated-notes {
+  margin: 16px 0;
+  color: #495057;
+  line-height: 1.8;
+}
+
+.animated-notes h3 {
+  margin-bottom: 6px;
+  font-size: 1em;
+}
+
+.animated-notes ul {
+  padding-left: 1.4em;
+}
+
+.animated-download {
+  display: block;
+  text-align: center;
+  text-decoration: none;
+}
+
+/* 手機放不下三欄：規定改放到下一行 */
+@media (max-width: 600px) {
+  .spec-table thead {
+    display: none;
+  }
+
+  .spec-table tr {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 2px 14px;
+    padding: 10px 0;
+    border-bottom: 1px solid #e8ecef;
+  }
+
+  .spec-table tbody th,
+  .spec-table tbody td {
+    padding: 0;
+    border-bottom: none;
+  }
+
+  .spec-table td:last-child {
+    grid-column: 1 / -1;
+    font-size: 0.9em;
+  }
+
+  .spec-table .is-ok td:last-child {
+    color: #6c757d;
+  }
+
+  .spec-table td:last-child::before {
+    content: 'LINE 規定：';
+  }
+}

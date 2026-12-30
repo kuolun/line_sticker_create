@@ -8,9 +8,22 @@
 | 部署到 Cloudflare Pages | 到 GitHub repo 的 Settings → Secrets and variables → Actions 設定兩個 secrets：`CLOUDFLARE_API_TOKEN`、`CLOUDFLARE_ACCOUNT_ID`。設好後把程式碼 push 到 `main` 分支，`.github/workflows/deploy.yml` 會自動建置並部署，第一次 push 時會自動建立 Cloudflare Pages 專案。本機用 wrangler 部署時，帳號改由 `CLOUDFLARE_ACCOUNT_ID` 環境變數或 `wrangler login` 提供，不要寫進 `wrangler.toml`（Pages 不支援 `account_id`）。 |
 | 改網域 | 到 Cloudflare Dashboard 的 Pages 專案設定（Custom domains）新增自訂網域，依提示設定 DNS 即可 |
 
-一個使用 React 開發的 LINE 貼圖自動生成工具，整合 Gemini API 進行智能圖片生成和處理。
+一個使用 React 開發的 LINE 貼圖工具，有兩個模式，在網頁最上面切換：
+
+| 模式 | 做什麼 | 需要 API Key 嗎 |
+|---|---|---|
+| 靜態貼圖 | 用 Gemini API 生成角色和 8 宮格貼圖，去背、裁切、打包 | 需要，用自己的 Key |
+| 動態貼圖 | 把會動的 GIF 轉成 LINE 動態貼圖（APNG） | 不需要，檔案也不會上傳 |
 
 ## 功能特色
+
+### 動態貼圖
+
+- 🎞️ **GIF 轉 LINE 動態貼圖**：自動調整尺寸、幀數、秒數、循環次數和檔案大小
+- 🔒 **不用 API Key、不上傳**：全部在瀏覽器裡完成，網頁打開後斷網也能用
+- ✅ **逐項檢查**：轉完會讀回檔案，列出每一項和 LINE 規定的比對
+
+### 靜態貼圖
 
 - 🔑 **API Key 管理**：安全輸入 Gemini API Key，可直接點擊按鈕前往申請
 - 📊 **靈活選擇**：支援 1、8、16、24、32、40 張貼圖生成（預設 1 張，適合測試 API Key 和單張重生成）
@@ -23,6 +36,16 @@
 - 📦 **一鍵下載**：打包成 ZIP 檔案，一鍵下載全部圖檔
 
 ## 使用流程
+
+### 動態貼圖
+
+1. **切到「動態貼圖」**，選一個 GIF，或直接拖進來
+2. **看檢查表**：五項都是 ✓ 才會出現下載按鈕
+3. **下載貼圖**：檔名結尾是 `.png`，內容是會動的 APNG
+
+目前一次只能轉一個 GIF，還不能去背，送審前請用背景透明的 GIF。
+
+### 靜態貼圖
 
 1. **填入 Gemini API Key**（可點擊「申請 API Key」按鈕前往 Google AI Studio 申請）
 2. **選擇創作張數**（1、8、16、24、32 或 40 張，預設為 1 張）
@@ -42,6 +65,7 @@
   - **gemini-nano-banana-3** (Nano Banana 3) - 用於生成實際圖片
 - **Canvas API** - 圖片處理（8宮格組合、裁切、去背）
 - **JSZip** - ZIP 檔案打包
+- **Web Worker + pako** - 動態貼圖轉檔（GIF 解碼、縮放、減色、APNG 編碼），不依賴 Canvas，同一份程式可以在 Node 裡測試
 
 ## 安裝與使用
 
@@ -79,15 +103,29 @@ npm run dev
 
 ```
 ├── src/
-│   ├── App.jsx                    # 主應用組件
-│   ├── App.css                    # 應用樣式
 │   ├── main.jsx                   # 應用入口
+│   ├── Root.jsx / Root.css        # 切換靜態和動態模式
+│   ├── App.jsx / App.css          # 靜態貼圖模式
+│   ├── AnimatedMode.jsx / .css    # 動態貼圖模式
 │   ├── index.css                  # 全局樣式
+│   ├── animated/                  # 動態貼圖轉檔
+│   │   ├── lineSpec.js                  # LINE 規格數字和合規檢查（官方改規格時改這裡）
+│   │   ├── convertGif.js                # 轉檔流程，把下面幾個檔案串起來
+│   │   ├── gifDecoder.js                # 讀 GIF
+│   │   ├── timeline.js                  # 決定秒數、幀數、循環次數
+│   │   ├── resize.js                    # 縮放
+│   │   ├── palette.js                   # 減色
+│   │   ├── apng.js                      # 寫出和讀回 APNG
+│   │   ├── describeChanges.js           # 用白話說明轉檔時調整了什麼
+│   │   ├── convertError.js              # 要顯示給使用者看的錯誤
+│   │   ├── convertInBackground.js       # 網頁呼叫轉檔的入口
+│   │   └── convert.worker.js            # 在背景執行轉檔
 │   └── utils/
 │       ├── gemini.js                    # Gemini API 文字生成
 │       ├── characterGenerator.js        # 角色和貼圖生成
 │       ├── imageUtils.js                # 圖片處理工具（8宮格、去背、裁切）
 │       └── zipDownloader.js             # ZIP 打包下載工具
+├── tests/                         # 動態貼圖轉檔的自動測試
 ├── index.html                     # HTML 模板
 ├── package.json                   # 專案配置
 ├── vite.config.js                 # Vite 配置
@@ -95,6 +133,15 @@ npm run dev
 ```
 
 ## 功能說明
+
+### 動態貼圖轉檔
+
+- 規格依據 LINE 官方的[動態貼圖準則](https://creator.line.me/ja/guideline/animationsticker/)，數字集中在 `src/animated/lineSpec.js`
+- **尺寸**：先裁掉四周的透明空白，再放大或縮小到 320×270 以內，至少一邊 270 以上
+- **秒數**：LINE 只收 1、2、3、4 秒，會把播放速度調到最接近的整數秒。太短的動作會先重複幾次
+- **幀數**：超過 20 幀會平均抽掉，不足 5 幀會把停留最久的畫面拆開補足
+- **循環次數**：在總長 4 秒以內盡量多播幾次
+- **檔案大小**：超過 1MB 才會減少顏色，依序試 256、128、64 色。還是太大就縮到 LINE 允許的最小尺寸（長邊 270）再試一次
 
 ### 8 宮格生成
 
@@ -143,6 +190,9 @@ npm run dev
 ```bash
 # 開發模式
 npm run dev
+
+# 動態貼圖轉檔的自動測試
+npm test
 
 # 建置生產版本
 npm run build
