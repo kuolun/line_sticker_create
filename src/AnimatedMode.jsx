@@ -15,6 +15,7 @@ function AnimatedMode() {
   const [percent, setPercent] = useState(0)
   const [result, setResult] = useState(null)
   const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
   const [dragging, setDragging] = useState(false)
   const running = useRef(null)
 
@@ -25,19 +26,22 @@ function AnimatedMode() {
   useEffect(() => () => running.current?.abort(), [])
   useEffect(() => {
     // 檔案沒拖準時，瀏覽器預設會改成打開那個檔案，兩個模式做到一半的東西就不見了
-    const keepPage = (e) => {
+    const refuseDrop = (e) => {
       const isFileInput = e.target instanceof HTMLInputElement && e.target.type === 'file'
-      if (e.dataTransfer?.types.includes('Files') && !isFileInput) e.preventDefault()
+      if (e.defaultPrevented || isFileInput || !e.dataTransfer?.types.includes('Files')) return
+      e.preventDefault()
+      e.dataTransfer.dropEffect = 'none' // 游標顯示「不能放這裡」
     }
-    window.addEventListener('dragover', keepPage)
-    window.addEventListener('drop', keepPage)
+    window.addEventListener('dragover', refuseDrop)
+    window.addEventListener('drop', refuseDrop)
     return () => {
-      window.removeEventListener('dragover', keepPage)
-      window.removeEventListener('drop', keepPage)
+      window.removeEventListener('dragover', refuseDrop)
+      window.removeEventListener('drop', refuseDrop)
     }
   }, [])
 
   const handleFile = async (nextFile) => {
+    setNotice('')
     if (!nextFile) return
     running.current?.abort() // 上一個還沒轉完就換檔案
     const current = new AbortController()
@@ -69,7 +73,10 @@ function AnimatedMode() {
   const handleDrop = (e) => {
     e.preventDefault()
     setDragging(false)
-    handleFile(e.dataTransfer.files[0])
+    const { files } = e.dataTransfer
+    handleFile(files[0])
+    if (files.length === 0) setNotice('沒有收到檔案。如果是從網頁上直接拖過來，請先把 GIF 存到電腦再試一次。')
+    if (files.length > 1) setNotice(`你放了 ${files.length} 個檔案，目前一次只能轉一個，這次只轉「${files[0].name}」。`)
   }
 
   return (
@@ -95,6 +102,7 @@ function AnimatedMode() {
             <strong>{file ? '換一個 GIF' : '點這裡選擇 GIF'}</strong>
             <span>或把檔案拖進來，一次一個</span>
           </label>
+          {notice && <p className="animated-warning" role="status">{notice}</p>}
         </div>
 
         {file && (
@@ -168,7 +176,7 @@ function ConvertResult({ result, fileName, downloadUrl }) {
 
       {result.changes.opaque && (
         <p className="animated-warning">
-          背景不是透明的。LINE 要求貼圖背景透明，這個版本還不會去背，送審前請改用背景透明的 GIF。
+          這張貼圖幾乎沒有透明的地方，背景應該還在。LINE 要求背景透明，這個版本還不會去背，送審前請改用背景透明的 GIF。
         </p>
       )}
 
@@ -186,7 +194,9 @@ function ConvertResult({ result, fileName, downloadUrl }) {
           <a className="btn btn-download animated-download" href={downloadUrl} download={toPngName(fileName)}>
             下載貼圖
           </a>
-          <p className="form-hint">檔名結尾是 .png 沒有錯，LINE 動態貼圖用的就是會動的 PNG（APNG）。</p>
+          <p className="form-hint">
+            檔名結尾是 .png 沒有錯，LINE 動態貼圖用的就是會動的 PNG（APNG）。電腦內建的看圖程式可能只顯示第一張，用 Chrome 打開就會動。
+          </p>
         </>
       ) : (
         <p className="animated-error" role="alert">

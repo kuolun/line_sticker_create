@@ -20,7 +20,10 @@ export function planTimeline(durations) {
   for (let r = 0; r < repeats; r++) {
     durations.forEach((duration, frame) => slots.push({ frame, duration }))
   }
-  if (slots.length > LINE_SPEC.maxFrames) slots = thinOut(slots, LINE_SPEC.maxFrames)
+  if (slots.length > LINE_SPEC.maxFrames) {
+    const last = slots.pop() // 最後一幀常常是動作的定格，一定要留著
+    slots = [...thinOut(slots, LINE_SPEC.maxFrames - 1), last]
+  }
   while (slots.length < LINE_SPEC.minFrames) splitLongest(slots)
 
   const delays = fitDelays(slots.map((slot) => slot.duration), seconds * 1000)
@@ -43,7 +46,8 @@ function chooseSeconds(total, frameCount) {
     for (let repeats = 1; repeats <= LINE_SPEC.maxFrames; repeats++) {
       const speedChange = Math.abs(Math.log((total * repeats) / (seconds * 1000)))
       const droppedFrames = Math.max(0, Math.log((frameCount * repeats) / LINE_SPEC.maxFrames))
-      const cost = speedChange + droppedFrames + repeats * 0.02 // 一樣好的時候，重複次數少的優先
+      const addedFrames = Math.max(0, LINE_SPEC.minFrames - frameCount * repeats) // 寧可多重複一次，也不要用一樣的畫面湊幀數
+      const cost = speedChange + droppedFrames + addedFrames * 0.05 + repeats * 0.02 // 一樣好的時候，重複次數少的優先
       if (!best || cost < best.cost - 1e-9) best = { seconds, repeats, cost }
     }
   }

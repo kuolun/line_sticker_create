@@ -1,46 +1,61 @@
 import { LINE_SPEC } from './lineSpec.js'
 
+const { minFrames, maxFrames, maxSeconds } = LINE_SPEC
+
 /**
  * 把轉檔時動過的地方寫成白話說明
  * @param {object} result - convertGif() 的結果
  * @returns {string[]}
  */
 export function describeChanges({ source, apng, changes }) {
+  const { area, repeats, speed, pictures } = changes
   const notes = []
-  const before = formatSeconds(source.ms)
-  const after = formatSeconds(apng.loopMs)
 
-  if (changes.repeats > 1) {
-    notes.push(`動作在一圈裡重複 ${changes.repeats} 次：原本一圈 ${before}，LINE 只收整數秒，所以湊成 ${after}。`)
+  // 尺寸
+  if (area.width < source.width || area.height < source.height) {
+    notes.push('裁掉四周的透明空白：LINE 動態貼圖不要留白。')
   }
-  if (changes.speed >= 1.05) {
-    notes.push(`播放變快，是原本的 ${changes.speed.toFixed(1)} 倍：${reasonForSpeed(source, before, after)}`)
-  } else if (changes.speed <= 0.95) {
-    notes.push(`播放變慢，是原本的 ${changes.speed.toFixed(1)} 倍：${reasonForSpeed(source, before, after)}`)
+  if (Math.min(apng.width / area.width, apng.height / area.height) > 1.05) {
+    notes.push(`圖案從 ${area.width}×${area.height} 放大到 ${apng.width}×${apng.height}，會變糊。想要清楚一點，請用大一點的 GIF。`)
   }
-  if (changes.usedPictures < changes.pictures) {
-    notes.push(`${changes.pictures} 個畫面平均抽成 ${changes.usedPictures} 個：LINE 最多收 ${LINE_SPEC.maxFrames} 幀。`)
+
+  // 時間
+  if (repeats > 1) {
+    const reason = pictures < minFrames
+      ? `只有 ${pictures} 個畫面，LINE 至少要 ${minFrames} 幀`
+      : `一圈 ${formatSeconds(source.ms)}，LINE 只收整數秒`
+    notes.push(`動作在一圈裡重複 ${repeats} 次：原本${reason}。`)
   }
-  const added = apng.frameCount - changes.usedPictures * changes.repeats
-  if (added > 0) {
-    notes.push(`補了 ${added} 幀，畫面和節奏不變：LINE 至少要 ${LINE_SPEC.minFrames} 幀，所以把停留較久的畫面拆開來算。`)
+  if (Math.abs(speed - 1) >= 0.05) {
+    const change = `播放${speed > 1 ? '變快' : '變慢'}，是原本的 ${speed.toFixed(1)} 倍`
+    const before = `${repeats > 1 ? '重複後' : '原本'}一圈 ${formatSeconds(source.ms * repeats)}`
+    notes.push(source.ms > maxSeconds * 1000
+      ? `${change}：${before}，LINE 最多 ${maxSeconds} 秒。想保留原速，請先把 GIF 剪短。`
+      : `${change}：${before}，LINE 只收整數秒，所以調成 ${formatSeconds(apng.loopMs)}。`)
   }
+
+  // 幀數
+  const planned = pictures * repeats
+  if (planned > maxFrames) {
+    notes.push(repeats > 1
+      ? `重複後共 ${planned} 幀，平均抽掉 ${planned - apng.frameCount} 幀：LINE 最多收 ${maxFrames} 幀。`
+      : `${planned} 個畫面平均抽成 ${apng.frameCount} 個：LINE 最多收 ${maxFrames} 幀。`)
+  } else if (planned < apng.frameCount) {
+    notes.push(`補了 ${apng.frameCount - planned} 幀，畫面和節奏不變：LINE 至少要 ${minFrames} 幀，所以把停留較久的畫面拆開來算。`)
+  }
+
+  // 檔案大小
   if (changes.colors) {
     notes.push(`顏色減少到 ${changes.colors} 色：不減的話檔案會超過 1MB。`)
   }
   if (changes.shrunk) {
     notes.push(`尺寸縮小到 ${apng.width}×${apng.height}：只減少顏色還是超過 1MB，所以改用 LINE 允許的最小尺寸。`)
   }
+
   if (source.damaged) {
-    notes.push('這個 GIF 檔不完整，只轉了讀得到的部分。如果動作少了一段，請重新下載原檔再轉一次。')
+    notes.push('這個 GIF 檔有損壞，只轉了讀得到的部分。如果畫面怪怪的，或動作少了一段，請重新下載原檔再轉一次。')
   }
   return notes
-}
-
-function reasonForSpeed(source, before, after) {
-  const maxMs = LINE_SPEC.maxSeconds * 1000
-  if (source.ms > maxMs) return `原本一圈 ${before}，LINE 最多 ${LINE_SPEC.maxSeconds} 秒。想保留原速，請先把 GIF 剪短。`
-  return `原本一圈 ${before}，LINE 只收整數秒，所以調成 ${after}。`
 }
 
 export function formatSeconds(ms) {

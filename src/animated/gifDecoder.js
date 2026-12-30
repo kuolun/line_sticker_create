@@ -13,7 +13,7 @@ const MAX_PIXELS = 50000000 // 畫布上限，避免壞檔宣稱超大尺寸把�
 export function parseGif(bytes) {
   const header = String.fromCharCode(...bytes.subarray(0, 6))
   if (header !== 'GIF87a' && header !== 'GIF89a') {
-    throw new ConvertError('這個檔案的內容不是 GIF，可能只是副檔名寫成 .gif。請換一個 GIF 檔。')
+    throw new ConvertError('這不是 GIF 檔。目前只能轉 GIF，影片和一般圖片還不行。如果檔名結尾是 .gif，可能只是改過副檔名，請重新下載原檔。')
   }
 
   const u16 = (at) => bytes[at] | (bytes[at + 1] << 8)
@@ -41,7 +41,7 @@ export function parseGif(bytes) {
   const globalPalette = readPalette(bytes[10])
   const frames = []
   let control = { delayMs: 100, disposal: 0, transparentIndex: -1 }
-  let damaged = false // 有沒有讀不到的內容
+  let damaged = false // 有沒有讀不到的內容。畫面資料夠不夠，要到 forEachFrame() 才知道
 
   while (pos < bytes.length) {
     const block = bytes[pos++]
@@ -127,7 +127,8 @@ export function forEachFrame(gif, visit) {
   for (let i = 0; i < frames.length; i++) {
     const frame = frames[i]
     const before = frame.disposal === 3 ? canvas.slice() : null
-    drawFrame(bytes, canvas, width, height, frame)
+    const complete = drawFrame(bytes, canvas, width, height, frame)
+    if (!complete) gif.damaged = true
     if (visit(canvas, i) === false) return
 
     if (frame.disposal === 2) clearFrame(canvas, width, height, frame)
@@ -135,6 +136,7 @@ export function forEachFrame(gif, visit) {
   }
 }
 
+/** @returns {boolean} 畫面資料是否完整 */
 function drawFrame(bytes, canvas, width, height, frame) {
   const { x, y, palette, transparentIndex } = frame
   const { indices, count } = decodeLzw(bytes, frame.dataStart, frame.width * frame.height)
@@ -154,6 +156,7 @@ function drawFrame(bytes, canvas, width, height, frame) {
       if (index !== transparentIndex && index < colors.length) canvas[target] = colors[index]
     }
   }
+  return count === indices.length
 }
 
 function clearFrame(canvas, width, height, frame) {

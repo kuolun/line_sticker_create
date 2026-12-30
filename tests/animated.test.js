@@ -7,6 +7,7 @@ import { reduceColors } from '../src/animated/palette.js'
 import { encodeApng, inspectApng, makeEndlessCopy } from '../src/animated/apng.js'
 import { convertGif } from '../src/animated/convertGif.js'
 import { ConvertError } from '../src/animated/convertError.js'
+import { describeChanges } from '../src/animated/describeChanges.js'
 import { makeGif, decodeApng, makeRandom } from './helpers.js'
 
 const COLORS = [[255, 255, 255], [220, 40, 40], [40, 90, 220], [20, 20, 20]]
@@ -76,6 +77,7 @@ test('時間安排：任何 GIF 都會排成 5–20 幀、整數秒、總長 4 �
     assert.equal(total, seconds * 1000)
     assert.ok(loops >= 1 && loops <= 4 && loops * seconds <= 4)
     assert.equal(slots[0].frame, 0, '第一幀要保留，LINE 會拿它當靜止圖')
+    assert.equal(slots.at(-1).frame, count - 1, '最後一幀要保留，常常是動作的定格')
     assert.ok(slots.every((slot) => slot.delayMs >= 20))
   }
 })
@@ -87,6 +89,13 @@ test('時間安排：速度盡量接近原本', () => {
   assert.equal(planTimeline(repeat(2, 100)).repeats, 5)
   assert.equal(planTimeline(repeat(4, 375)).speed, 1) // 1.5 秒：重複 2 次湊成 3 秒
   assert.equal(planTimeline(repeat(100, 100)).speed, 2.5) // 10 秒：LINE 最多 4 秒，只能加速
+})
+
+test('時間安排：畫面太少時多重複幾次，不夠時間重複才補一樣的畫面', () => {
+  const four = planTimeline(Array(4).fill(250)) // 1 秒播 4 次，改成 2 秒播 2 次，看起來一樣
+  assert.deepEqual([four.repeats, four.seconds, four.loops, four.slots.length], [2, 2, 2, 8])
+  const slow = planTimeline(Array(4).fill(1000)) // 已經 4 秒，不能再重複
+  assert.deepEqual([slow.repeats, slow.seconds, slow.loops, slow.slots.length], [1, 4, 1, 5])
 })
 
 test('時間安排：幀數太多時平均抽掉，停很久的畫面一定留著', () => {
@@ -137,6 +146,53 @@ test('轉檔：四周的透明空白會裁掉，圖案不會晃動', () => {
   assert.deepEqual([apng.width, apng.height], [320, 214]) // 圖案移動範圍是 30×20
 })
 
+test('轉檔：被抽掉的畫面不影響裁切範圍，成品四周不會留白', () => {
+  const durations = Array(24).fill(100)
+  const used = new Set(planTimeline(durations).slots.map((slot) => slot.frame))
+  const dropped = durations.findIndex((_, i) => !used.has(i))
+  const frames = durations.map((_, i) => ({
+    // 只有被抽掉的那個畫面，圖案會碰到最上面一列
+    pixels: square(120, 120, 40 + i, 60, 20).map((color, at) => (i === dropped && at < 120 ? 2 : color)),
+    transparent: 0,
+    disposal: 2
+  }))
+  assert.deepEqual(convertGif(makeGif(120, 120, COLORS, frames)).changes.area, { width: 43, height: 20 })
+})
+
+test('轉檔：背景還在就要提醒，就算透明邊框或圓角讓它不是百分之百不透明', () => {
+  const opaqueOf = (isClear) => convertGif(makeGif(200, 200, COLORS, Array.from({ length: 6 }, (_, i) => ({
+    pixels: square(200, 200, 60 + i * 5, 80, 40).map((color, at) => (isClear(at % 200, Math.floor(at / 200)) ? 3 : color)),
+    transparent: 3,
+    disposal: 2
+  })))).changes.opaque
+  assert.equal(opaqueOf(() => false), true)
+  assert.equal(opaqueOf((x, y) => y < 30 || y >= 170), true) // 上下有透明邊，裁掉後就是整片白底
+  assert.equal(opaqueOf((x, y) => Math.min(x, 199 - x) + Math.min(y, 199 - y) < 10), true) // 切掉四個角
+  assert.equal(opaqueOf((x, y) => Math.hypot(x - 100, y - 100) > 100), false) // 圓形圖案，四個角本來就該透明
+})
+
+test('調整說明：講的內容要和實際做的一致', () => {
+  const notesOf = (count, ms) => describeChanges(convertGif(movingSquare(count, { delay: ms / 10 })))
+  assert.deepEqual(notesOf(10, 100), [])
+  assert.deepEqual(notesOf(12, 40), [
+    '動作在一圈裡重複 2 次：原本一圈 0.48 秒，LINE 只收整數秒。',
+    '重複後共 24 幀，平均抽掉 4 幀：LINE 最多收 20 幀。'
+  ])
+  assert.deepEqual(notesOf(14, 40), [
+    '動作在一圈裡重複 2 次：原本一圈 0.56 秒，LINE 只收整數秒。',
+    '播放變快，是原本的 1.1 倍：重複後一圈 1.12 秒，LINE 只收整數秒，所以調成 1 秒。',
+    '重複後共 28 幀，平均抽掉 8 幀：LINE 最多收 20 幀。'
+  ])
+  assert.deepEqual(notesOf(24, 100), [
+    '播放變快，是原本的 1.2 倍：原本一圈 2.4 秒，LINE 只收整數秒，所以調成 2 秒。',
+    '24 個畫面平均抽成 20 個：LINE 最多收 20 幀。'
+  ])
+  assert.deepEqual(notesOf(2, 1000), [
+    '動作在一圈裡重複 2 次：原本只有 2 個畫面，LINE 至少要 5 幀。',
+    '補了 1 幀，畫面和節奏不變：LINE 至少要 5 幀，所以把停留較久的畫面拆開來算。'
+  ])
+})
+
 test('轉檔：幀數不夠會補，而且補的幀在檔案裡真的算一幀', () => {
   const gif = makeGif(300, 200, COLORS, [
     { pixels: square(300, 200, 10, 10, 50), delay: 100 },
@@ -144,7 +200,7 @@ test('轉檔：幀數不夠會補，而且補的幀在檔案裡真的算一幀',
   ])
   const { file, apng } = convertGif(gif)
   assert.equal(apng.frameCount, 5)
-  assert.equal(apng.loopMs, 2000)
+  assert.equal(apng.loopMs, 4000)
   assert.equal(decodeApng(file).frames.length, 5)
 })
 
@@ -168,6 +224,13 @@ test('轉檔：不會動的 GIF 要擋下來並說明原因', () => {
 test('轉檔：不是 GIF 或壞掉的檔案要有看得懂的說明', () => {
   const cases = [new Uint8Array(0), new Uint8Array(500), Uint8Array.from(Buffer.from('RIFF....WEBP')), movingSquare(3).subarray(0, 30)]
   for (const bytes of cases) assert.throws(() => convertGif(bytes), ConvertError)
+})
+
+test('轉檔：某一幀的畫面資料不完整，要提醒檔案有損壞', () => {
+  const frames = Array.from({ length: 6 }, (_, i) => ({ pixels: square(300, 200, 10 + i * 5, 50, 60) }))
+  assert.equal(convertGif(makeGif(300, 200, COLORS, frames)).source.damaged, false)
+  frames[3].pixels = frames[3].pixels.slice(0, 300 * 90)
+  assert.equal(convertGif(makeGif(300, 200, COLORS, frames)).source.damaged, true)
 })
 
 test('轉檔：檔案內容被改壞時，只會成功或給出說明，不會當掉', () => {

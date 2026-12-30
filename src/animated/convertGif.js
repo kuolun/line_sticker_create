@@ -11,6 +11,7 @@ import { exactPalette, reduceColors } from './palette.js'
 import { encodeApng, inspectApng } from './apng.js'
 
 const COLOR_STEPS = [256, 128, 64] // 不失真版超過 1MB 時，依序嘗試的顏色數
+const MIN_CLEAR_RATIO = 0.02 // 透明的地方不到 2%，就當成背景還在（白底圖切了圓角也算）
 
 /**
  * @param {Uint8Array} bytes - GIF 檔內容
@@ -19,8 +20,8 @@ const COLOR_STEPS = [256, 128, 64] // 不失真版超過 1MB 時，依序嘗試�
 export function convertGif(bytes, onProgress = () => {}) {
   const gif = parseGif(bytes)
 
-  // 第一趟：找出哪些幀真的有變化、圖案實際佔多大
-  const { pictures, box, opaque } = scan(gif, (ratio) => onProgress(ratio * 35))
+  // 第一趟：找出哪些幀真的有變化、每個畫面的圖案在哪裡
+  const pictures = scan(gif, (ratio) => onProgress(ratio * 35))
   if (pictures.length === 1) {
     throw new ConvertError(gif.frames.length === 1
       ? '這個 GIF 只有一個畫面，不會動。LINE 動態貼圖至少要有兩個不同的畫面。'
@@ -29,20 +30,24 @@ export function convertGif(bytes, onProgress = () => {}) {
 
   const plan = planTimeline(pictures.map((picture) => picture.duration))
 
+  // 四周的透明空白裁掉（LINE 動態貼圖準則：不要留白）。範圍取所有選中畫面的聯集，圖案才不會晃動
+  const area = unionBox(plan.slots.map((slot) => pictures[slot.frame].box))
+  if (!area) throw new ConvertError('這個 GIF 整張都是透明的，看不到圖案。請換一個檔案。')
+
   // 第二趟：只把選中的幀縮成 LINE 尺寸，再寫成檔案
   const makeFile = (size, from, to) => {
     const report = (ratio) => onProgress(from + ratio * (to - from))
-    const frames = render(gif, pictures, plan, box, size, (ratio) => report(ratio * 0.4))
-    return encode(frames, plan, size, (ratio) => report(0.4 + ratio * 0.6))
+    const frames = render(gif, pictures, plan, area, size, (ratio) => report(ratio * 0.4))
+    return { ...encode(frames, plan, size, (ratio) => report(0.4 + ratio * 0.6)), opaque: isOpaque(frames) }
   }
-  const largest = fitSize(box.width, box.height)
+  const largest = fitSize(area.width, area.height)
   const smallest = smallestSize(largest)
   let output = makeFile(largest, 35, 85)
   // 顏色降到最少還是超過 1MB，才犧牲尺寸
   const shrunk = output.file.length > LINE_SPEC.maxBytes && smallest.width < largest.width
   if (shrunk) output = makeFile(smallest, 85, 100)
 
-  const { file, colors } = output
+  const { file, colors, opaque } = output
   const apng = inspectApng(file)
 
   return {
@@ -60,8 +65,8 @@ export function convertGif(bytes, onProgress = () => {}) {
     changes: {
       speed: plan.speed,
       repeats: plan.repeats,
-      usedPictures: new Set(plan.slots.map((slot) => slot.frame)).size,
       pictures: pictures.length,
+      area: { width: area.width, height: area.height }, // 裁掉空白後，圖案原本的大小
       colors, // null 代表沒有降色
       shrunk,
       opaque
@@ -69,44 +74,60 @@ export function convertGif(bytes, onProgress = () => {}) {
   }
 }
 
+/** 連續幾幀一樣就合併成一個畫面，並記下每個畫面的圖案範圍 */
 function scan(gif, onProgress) {
-  const { width, height, frames } = gif
-  const pictures = [] // 連續幾幀一樣就合併成一個畫面
-  const shown = new Uint32Array(width * height)
-  let left = width, right = -1, top = height, bottom = -1
-  let opaque = true
+  const pictures = []
+  const shown = new Uint32Array(gif.width * gif.height)
 
   forEachFrame(gif, (canvas, index) => {
-    onProgress(index / frames.length)
-    const { delayMs } = frames[index]
+    onProgress(index / gif.frames.length)
+    const { delayMs } = gif.frames[index]
     if (index > 0 && isSame(canvas, shown)) {
       pictures[pictures.length - 1].duration += delayMs
       return
     }
-    pictures.push({ index, duration: delayMs })
+    pictures.push({ index, duration: delayMs, box: findPattern(canvas, gif.width, gif.height) })
     shown.set(canvas)
-
-    for (let y = 0; y < height; y++) {
-      for (let x = 0; x < width; x++) {
-        if (canvas[y * width + x] === 0) {
-          opaque = false
-          continue
-        }
-        if (x < left) left = x
-        if (x > right) right = x
-        if (y < top) top = y
-        if (y > bottom) bottom = y
-      }
-    }
   })
+  return pictures
+}
 
-  if (right < 0) throw new ConvertError('這個 GIF 整張都是透明的，看不到圖案。請換一個檔案。')
-  return {
-    pictures,
-    opaque,
-    // 四周的透明空白裁掉（LINE 動態貼圖準則：不要留白）。範圍取所有幀的聯集，圖案才不會晃動
-    box: { x: left, y: top, width: right - left + 1, height: bottom - top + 1 }
+/** 有圖案的範圍（不算四周的透明空白），整張透明時回傳 null */
+function findPattern(canvas, width, height) {
+  let left = width, right = -1, top = height, bottom = -1
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (canvas[y * width + x] === 0) continue
+      if (x < left) left = x
+      if (x > right) right = x
+      if (y < top) top = y
+      bottom = y
+    }
   }
+  return right < 0 ? null : { x: left, y: top, width: right - left + 1, height: bottom - top + 1 }
+}
+
+function unionBox(boxes) {
+  const visible = boxes.filter(Boolean)
+  if (visible.length === 0) return null
+  const x = Math.min(...visible.map((box) => box.x))
+  const y = Math.min(...visible.map((box) => box.y))
+  return {
+    x,
+    y,
+    width: Math.max(...visible.map((box) => box.x + box.width)) - x,
+    height: Math.max(...visible.map((box) => box.y + box.height)) - y
+  }
+}
+
+function isOpaque(frames) {
+  let clear = 0
+  for (const frame of frames) {
+    for (let i = 0; i < frame.length; i++) {
+      if (frame[i] >>> 24 === 0) clear++
+    }
+  }
+  return clear < frames.length * frames[0].length * MIN_CLEAR_RATIO
 }
 
 function render(gif, pictures, plan, box, size, onProgress) {
