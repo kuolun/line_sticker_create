@@ -7,11 +7,13 @@
     "build": "vite build",
     "preview": "vite preview",
     "predeploy": "npm run build",
-    "deploy": "gh-pages -d dist"
+    "deploy": "gh-pages -d dist",
+    "test": "node --test"
   },
   "dependencies": {
     "@google/generative-ai": "^0.21.0",
     "jszip": "^3.10.1",
+    "pako": "^1.0.11",
     "react": "^18.2.0",
     "react-dom": "^18.2.0"
   },
