@@ -119,10 +119,43 @@ test('去背：角色中間圍起來的空隙先留著，點一下才去掉', ()
   assert.equal(alphaAt(kept.frames[0], 120, 120), 255)
   assert.deepEqual(kept.hits, [])
 
-  const spots = [{ x: 110, y: 125 }, { x: 110, y: 125 }, { x: 5, y: 5 }, { x: 120, y: 65 }]
+  const spots = [{ x: 110, y: 125 }, { x: 110, y: 125 }, { x: 5, y: 5 }, { x: 120, y: 65 }, { x: 120, y: 78 }]
   const clicked = cutAll([canvas], WHITE, { spots })
   assert.equal(alphaAt(clicked.frames[0], 120, 120), 0)
-  assert.deepEqual(clicked.hits, ['pocket', 'gone', 'gone', null], '連點兩下、點背景、點角色，要分得出來')
+  assert.deepEqual(clicked.hits, ['pocket', 'gone', 'gone', null, null], '連點兩下、點背景、點角色、點空隙旁邊，要分得出來')
+})
+
+test('去背：空隙有細長的尖角時，點到尖角也是整塊去掉', () => {
+  const canvas = draw(WHITE, [[120, 120, 70, BROWN], [120, 120, 20, WHITE]])
+  for (let x = 138; x < 158; x++) for (const y of [120, 121]) canvas[y * SIZE + x] = 0xffffffff
+  const { frames: [pixels], hits } = cutAll([canvas], WHITE, { spots: [{ x: 150, y: 120 }] })
+  assert.deepEqual(hits, ['pocket'])
+  assert.deepEqual([120, 142, 148, 155].map((x) => alphaAt(pixels, x, 120)), [0, 0, 0, 0])
+})
+
+test('去背：小空隙不會因為中間窄一點就分成兩塊；只有一條裂縫相連的，還是兩塊', () => {
+  const side = 900 // 畫面大，才會發生
+  const canvas = new Uint32Array(side * side).fill(0xff142d50)
+  const paint = (left, top, isHole) => {
+    for (let y = 0; y < 60; y++) for (let x = 0; x < 60; x++) if (isHole(x, y)) canvas[(top + y) * side + left + x] = 0xffffffff
+  }
+  const triangles = [
+    [[7.9, 23.7], [22.7, 27.6], [26.7, 0.8]], [[3, 0.3], [5.5, 26.3], [16.3, 22.7]], [[6, 1.4], [16, 27.1], [25.9, 17.9]],
+    [[3.3, 27.5], [18.2, 3.9], [25.9, 16.1]], [[27.9, 3.5], [10.8, 7], [14.2, 25.7]]
+  ]
+  triangles.forEach((corners, k) => paint(100 + k * 100, 100, (x, y) => {
+    const sides = corners.map(([ax, ay], i) => {
+      const [bx, by] = corners[(i + 1) % 3]
+      return (bx - ax) * (y - ay) - (by - ay) * (x - ax)
+    })
+    return sides.every((value) => value >= 0) || sides.every((value) => value <= 0)
+  }))
+  paint(100, 300, (x, y) => x !== y || (x > 27 && x < 32)) // 一條很細的斜線隔開兩邊，線上有裂縫
+
+  const { pockets } = createCutter(side, side, WHITE).scan(canvas)
+  const areasAt = (left, top) => pockets.filter(({ x, y }) => x >= left && x < left + 60 && y >= top && y < top + 60).map(({ area }) => area)
+  assert.deepEqual(triangles.map((_, k) => areasAt(100 + k * 100, 100).length), [1, 1, 1, 1, 1])
+  assert.equal(areasAt(100, 300).filter((area) => area > 1000).length, 2)
 })
 
 /**
@@ -163,6 +196,16 @@ test('去背：手快貼緊時，剩下的一小塊空隙也去掉；空隙中�
   assert.equal(alphaAt(popped[2], 140, 90), 255)
 })
 
+test('去背：手甩過去時和身體圍出一小塊空隙，旁邊還有縫通到外面，自動去掉；外框本來就有裂縫的白肚子留著', () => {
+  const crack = (from) => Array.from({ length: 16 }, (_, i) => [from + i, 1]) // 兩個像素寬的縫
+  const covered = withArm({ gap: [-100, 0] }) // 其他幀的同一個位置都被手遮住，看不出來有沒有打開
+  const { frames } = cutAll([covered, covered, withArm({ gap: [-8, 14], cuts: crack(20) })], WHITE)
+  assert.equal(alphaAt(frames[2], 52, 120), 0)
+
+  const belly = (dx) => draw(WHITE, [[120 + dx, 120, 60, BROWN], [120 + dx, 120, 50, WHITE], ...crack(48).map(([away, radius]) => [120 + dx - away, 120, radius, WHITE])])
+  cutAll([0, 6, 12].map(belly), WHITE).frames.forEach((pixels, i) => assert.equal(alphaAt(pixels, 120 + i * 6, 120), 255, `第 ${i} 幀的肚子`))
+})
+
 test('去背：角色和手都在動時，點一幀的空隙，每一幀的同一個空隙都去掉，不會去掉白肚子', () => {
   const moves = [{ dx: 0, bob: 0 }, { dx: 15, bob: 10 }, { dx: 44, bob: 0 }, { dx: 0, bob: -10 }, { dx: 25, bob: 0 }]
   const { frames, hits } = cutAll(moves.map(withArm), WHITE, { spots: [{ frame: 2, x: 104, y: 120 }] })
@@ -172,6 +215,24 @@ test('去背：角色和手都在動時，點一幀的空隙，每一幀的同�
     assert.equal(alphaAt(pixels, 60 + dx, 120 + bob), 0, `第 ${i} 幀的空隙`)
     assert.equal(alphaAt(pixels, 140 + dx, 130), 255, `第 ${i} 幀的肚子`)
   })
+})
+
+test('去背：角色從畫面下面跳出來時，額頭的花紋留著；點一幀的空隙，另一幀也找得到', () => {
+  // 露出來的部分越來越多，重心移動的距離和角色真正移動的不一樣
+  const jump = (y, marks) => draw(WHITE, [
+    [70, y - 42, 16, BROWN], [70, y - 42, 8, WHITE], [120, y, 60, BROWN], [120, y, 54, ORANGE], ...marks.map(([dx, dy, radius]) => [120 + dx, y + dy, radius, WHITE])
+  ])
+  for (const [low, dy] of [[250, -30], [256, -28], [256, -26], [262, -24]]) {
+    const oneMark = [[0, dy, 5]]
+    const kept = cutAll([jump(low, oneMark), jump(140, oneMark)], WHITE).frames
+    assert.deepEqual([alphaAt(kept[0], 120, low + dy), alphaAt(kept[1], 120, 140 + dy)], [255, 255], `${low} ${dy}`)
+  }
+
+  const stripes = [[-18, -40, 5], [0, -42, 5], [18, -40, 5]]
+  const { frames, hits } = cutAll([jump(262, stripes), jump(140, stripes)], WHITE, { spots: [{ frame: 1, x: 70, y: 98 }] })
+  assert.deepEqual(hits, ['pocket'])
+  assert.deepEqual([alphaAt(frames[0], 70, 220), alphaAt(frames[1], 70, 98)], [0, 0])
+  assert.deepEqual([alphaAt(frames[0], 120, 220), alphaAt(frames[1], 120, 98)], [255, 255])
 })
 
 test('去背：框一次可以去掉好幾個空隙，只掃到一角的不算', () => {
@@ -232,6 +293,33 @@ test('去背：半身的角色，被畫面下緣切到的白衣服要留著', ()
   const pixels = cut(canvas, color)
   assert.equal(alphaAt(pixels, 120, 230), 255)
   assert.equal(alphaAt(pixels, 10, 230), 0)
+})
+
+test('去背：角色超出畫面時，被上面和左右切到的白色花紋要留著；手臂在角落圍出來的背景還是去掉', () => {
+  const stripeOnTop = draw(WHITE, [[120, 10, 90, BROWN], [120, 10, 84, ORANGE], [120, 0, 16, WHITE]])
+  assert.equal(alphaAt(cut(stripeOnTop, WHITE), 120, 3), 255)
+  const stripeOnLeft = draw(WHITE, [[10, 120, 90, BROWN], [10, 120, 84, ORANGE], [0, 120, 16, WHITE]])
+  assert.equal(alphaAt(cut(stripeOnLeft, WHITE), 3, 120), 255)
+
+  for (const y of [150, 195]) { // 圍出來的角落一大一小
+    const arm = Array.from({ length: 12 }, (_, i) => [i * 8, y, 12, BROWN])
+    const pixels = cut(draw(WHITE, [...arm, [150, 180, 110, BROWN], [150, 180, 102, ORANGE], [150, 190, 20, WHITE]]), WHITE)
+    assert.equal(alphaAt(pixels, 10, 228), 0, `手臂在 ${y}，左下角`)
+    assert.equal(alphaAt(pixels, 150, 190), 255, '肚子')
+  }
+})
+
+test('去背：土黃、膚色這種和角色很像的背景，身上的線條旁邊不會破洞', () => {
+  for (const background of [[229, 187, 127], [250, 200, 140]]) {
+    const canvas = draw(background, outlined)
+    const { color, isSolid } = findBackground(canvas)
+    assert.ok(isSolid)
+    const pixels = cut(canvas, color)
+    assert.equal(alphaAt(pixels, 5, 5), 0)
+    let holes = 0
+    for (let i = 0; i < pixels.length; i++) if (Math.hypot(i % SIZE - 120, Math.floor(i / SIZE) - 120) < 66 && pixels[i] >>> 24 < 255) holes++
+    assert.equal(holes, 0, `背景 ${background}`)
+  }
 })
 
 test('找背景：複雜的背景要說不是純色，整張透明就沒有背景', () => {

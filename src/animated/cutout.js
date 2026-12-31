@@ -11,7 +11,7 @@ import { OUTSIDE, FIRST_POCKET } from './pockets.js'
 // 去背力道：和背景色差多少以內算背景。weak 連淡影子都不碰
 const TOLERANCE = { weak: 8, normal: 18, strong: 36 }
 const CLOSE_TOLERANCE = { weak: 4, normal: 8, strong: 18 } // 角色和背景的顏色很接近時要分得更細，米白色的角色才不會不見
-const VIVID = 100 // 背景夠鮮豔（例如綠幕）時，角色身上不會剛好有同樣的顏色，中間的空隙也直接去掉
+const VIVID = 100 // 背景夠鮮豔（例如綠幕、藍幕）時，角色身上不會剛好有同樣的顏色，中間的空隙也直接去掉
 const CLEAREST = 0.96 // 角色色佔這個比例以上，就當成沒有混到背景
 const DARKEST_SHADE = 0.3 // 使用者點的影子，最暗可以到背景色的幾成
 const SHADE_TINT = 28 // 影子的顏色最多可以比背景偏多少
@@ -29,7 +29,9 @@ const MAX_POCKETS = 300 // 雜訊很多的影片，零碎的空隙會多到算�
 export function createCutter(width, height, color, { strength = 'normal', isClose = false } = {}) {
   const scale = Math.min(width, height)
   const tolerance = (isClose ? CLOSE_TOLERANCE : TOLERANCE)[strength]
-  const isVivid = Math.max(...color) - Math.min(...color) > VIVID
+  const [red, green, blue] = color
+  const isWarm = red >= green && green >= blue // 紅、橘、黃、土色。毛色和皮膚常常就是這種顏色，不能當成綠幕
+  const isVivid = Math.max(...color) - Math.min(...color) > VIVID && !isWarm
   const backgroundPixel = (0xff000000 | (Math.round(color[2]) << 16) | (Math.round(color[1]) << 8) | Math.round(color[0])) >>> 0
   const gap = Math.round(scale / 300) // 外框的缺口在 2 × gap 個像素以內，就不算連到外面，背景不會漏進角色裡
   const softness = Math.max(2, Math.round(scale / 200)) // 邊緣最多往內修幾個像素
@@ -56,8 +58,8 @@ export function createCutter(width, height, color, { strength = 'normal', isClos
   return { scan, cut }
 
   /**
-   * 看一幀裡哪裡是外面的背景、哪裡是圍起來的空隙
-   * @returns {{width, height, labels: Uint16Array, depths: Uint8Array, pockets: object[], center: {x, y}, visible: number}}
+   * 看一幀裡哪裡是外面的背景、哪裡是還不確定的空隙
+   * @returns {{pixels, width, height, labels: Uint16Array, depths: Uint8Array, pockets: object[], center: {x, y}, visible: number}}
    *   labels 是每個像素屬於誰（見 pockets.js），depths 是背景色的像素離角色幾格，
    *   center 是角色的重心，visible 是還沒去掉的像素有幾個
    */
@@ -93,8 +95,9 @@ export function createCutter(width, height, color, { strength = 'normal', isClos
       region.depth = Math.max(region.depth, depths[at])
     })
 
+    const leaks = findLeaks(regions)
     const pockets = regions
-      .map((region, id) => ({ ...region, region: id, x: region.x / region.area, y: region.y / region.area }))
+      .map((region, id) => ({ ...region, region: id, x: region.x / region.area, y: region.y / region.area, leaks: leaks(id) }))
       .filter((pocket) => pocket.area > speck)
       .sort((a, b) => b.area - a.area)
       .slice(0, MAX_POCKETS)
@@ -104,7 +107,7 @@ export function createCutter(width, height, color, { strength = 'normal', isClos
     eachPixel((region, x, y, at) => {
       labels[at] = region.removed ? OUTSIDE : region.label || 0
     })
-    return { width, height, labels, depths, pockets, center: { x: center.x / visible, y: center.y / visible }, visible }
+    return { pixels: canvas, width, height, labels, depths, pockets, center: { x: center.x / visible, y: center.y / visible }, visible }
   }
 
   /**
@@ -168,7 +171,7 @@ export function createCutter(width, height, color, { strength = 'normal', isClos
 
   /** 把背景色的地方分成一塊一塊，並決定每一塊要不要去掉。每次分出來的編號都一樣 */
   function findRegions(chosen = new Set()) {
-    const regions = [{ removed: false }, { removed: true }] // 第 0 塊是角色，第 1 塊是畫面外
+    const regions = [{ removed: false }, { removed: true, isOutside: true }] // 第 0 塊是角色，第 1 塊是畫面外
     owner.fill(0)
     for (let i = 0; i < stride; i++) owner[i] = BEYOND
     for (let i = 0; i < size; i += stride) owner[i] = owner[i + stride - 1] = BEYOND
@@ -176,11 +179,14 @@ export function createCutter(width, height, color, { strength = 'normal', isClos
     for (let i = size - stride; i < size; i++) owner[i] = 0
     for (let i = size - stride; i < size; i++) depth[i] = 0
 
-    // 1. 寬的地方先各自連成一塊，碰到畫面外的就是背景
+    // 1. 寬的地方先各自連成一塊，有碰到畫面左上角或右上角的就是背景。
+    //    只碰到邊緣的一小段，可能是角色超出畫面時的白色花紋，和圍起來的空隙一樣，由 pockets.js 決定
+    const corners = [stride + 1, stride + width]
     for (let i = 0; i < size; i++) {
       if (owner[i] !== 0 || depth[i] <= gap) continue
       const region = collect(i, gap, regions)
-      region.removed = isVivid || region.meetsRemoved || chosen.has(owner[i])
+      region.isOutside = region.contact > 0 && (region.count <= speck || corners.some((corner) => owner[corner] === owner[i]))
+      region.removed = isVivid || region.isOutside || chosen.has(owner[i])
     }
 
     // 2. 往旁邊窄的地方長回 gap 格
@@ -198,12 +204,22 @@ export function createCutter(width, height, color, { strength = 'normal', isClos
       }
       edge = next
     }
+    joinHalves(regions)
 
     // 3. 剩下的窄縫。只通到外面的（例如手指之間）是背景；另一頭通到角色裡面的是外框的缺口，留著
     for (let i = 0; i < size; i++) {
       if (owner[i] !== 0 || depth[i] === 0) continue
       const region = collect(i, 0, regions)
-      region.removed = isVivid || (region.meetsRemoved && !region.meetsKept) || chosen.has(owner[i])
+      const [beside] = region.touches
+      if (region.touches.size === 1 && !regions[beside].isOutside) {
+        // 只碰到一個空隙的，是那個空隙的尖角，算在一起
+        for (let k = 0; k < region.count; k++) owner[queue[k]] = beside
+        regions.pop()
+        continue
+      }
+      const touches = [...region.touches].map((id) => regions[id].removed)
+      region.isOutside = touches.length > 0 && touches.every(Boolean)
+      region.removed = isVivid || region.isOutside || chosen.has(owner[i])
     }
     return regions
   }
@@ -211,25 +227,73 @@ export function createCutter(width, height, color, { strength = 'normal', isClos
   /** 從 start 開始，把深度超過 minDepth、連在一起的像素收成一塊 */
   function collect(start, minDepth, regions) {
     const id = regions.length
-    const region = { removed: false, meetsRemoved: false, meetsKept: false }
+    const region = { removed: false, touches: new Set() } // touches 是旁邊有哪幾塊
+    const contact = [0, 0, 0, 0] // 碰到畫面左、右、上、下幾個像素
     regions.push(region)
     owner[start] = id
     queue[0] = start
-    for (let head = 0, count = 1; head < count; head++) {
-      for (const offset of sides) {
-        const at = queue[head] + offset
+    let count = 1
+    for (let head = 0; head < count; head++) {
+      for (let side = 0; side < 4; side++) {
+        const at = queue[head] + sides[side]
         const other = owner[at]
         if (other === id) continue
+        if (other === BEYOND || at >= size - stride) contact[side]++
         if (other !== 0) {
-          if (regions[other].removed) region.meetsRemoved = true
-          else region.meetsKept = true
+          region.touches.add(other)
         } else if (depth[at] > minDepth) {
           owner[at] = id
           queue[count++] = at
         }
       }
     }
+    const [left, right, top, bottom] = contact
+    region.count = count
+    region.contact = Math.max(left / height, right / height, top / width)
+    region.isCorner = bottom > 0 && Math.max(left, right) * 2 >= bottom
     return region
+  }
+
+  /** 空隙中間只要窄一點就會被分成兩塊，這裡接回去。相連的地方比小的那一塊窄很多的，是外框的裂縫，不接 */
+  function joinHalves(regions) {
+    const areas = regions.map(() => 0)
+    for (let i = 0; i < size; i++) areas[owner[i]]++
+    const borders = new Map() // 哪兩塊相連、相連的地方多長
+    eachBorder((a, b) => {
+      const key = Math.min(a, b) * regions.length + Math.max(a, b)
+      borders.set(key, (borders.get(key) || 0) + 1)
+    })
+
+    const { find, join } = createGroups(regions.length)
+    for (const [key, length] of borders) {
+      const [a, b] = [Math.floor(key / regions.length), key % regions.length]
+      if (regions[a].isOutside || regions[b].isOutside || length * length < Math.min(areas[a], areas[b])) continue
+      join(a, b)
+    }
+    regions.forEach((region, id) => {
+      const whole = regions[find(id)]
+      whole.contact = Math.max(whole.contact, region.contact)
+      whole.isCorner = whole.isCorner || region.isCorner
+    })
+    if (borders.size > 0) for (let i = 0; i < size; i++) owner[i] = find(owner[i])
+  }
+
+  /** 哪幾塊有細縫通到外面的背景，不管多窄。直接碰到畫面邊緣的不算 */
+  function findLeaks(regions) {
+    const { find, join } = createGroups(regions.length)
+    eachBorder(join)
+    const outside = new Set(regions.map((region, id) => (region.removed ? find(id) : -1)))
+    return (id) => outside.has(find(id))
+  }
+
+  /** 兩塊背景色相鄰的每個地方 */
+  function eachBorder(visit) {
+    for (let i = 0; i < size - stride; i++) {
+      if (owner[i] <= BEYOND) continue
+      for (const at of [i + 1, i + stride]) {
+        if (owner[at] > BEYOND && owner[at] !== owner[i]) visit(owner[i], owner[at])
+      }
+    }
   }
 
   /** 同一個像素只算一次 */
@@ -439,6 +503,16 @@ export function createCutter(width, height, color, { strength = 'normal', isClos
     }
     return ((Math.round(alpha * 255) << 24) | (front[pure] & 0xffffff)) >>> 0
   }
+}
+
+/** 把 0 到 count - 1 分組。join 把兩個併成一組，find 回傳那一組的代表 */
+function createGroups(count) {
+  const leader = Array.from({ length: count }, (_, id) => id)
+  const find = (id) => {
+    while (leader[id] !== id) id = leader[id] = leader[leader[id]]
+    return id
+  }
+  return { find, join: (a, b) => { leader[find(b)] = find(a) } }
 }
 
 function split(pixel) {
