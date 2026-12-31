@@ -8,7 +8,7 @@ const { minFrames, maxFrames, maxSeconds } = LINE_SPEC
  * @returns {string[]}
  */
 export function describeChanges({ source, apng, cutout, changes }) {
-  const { area, repeats, speed, pictures } = changes
+  const { area, repeats, speed, pictures, ms, isCycle } = changes
   const isVideo = source.kind === 'video'
   const notes = []
 
@@ -22,16 +22,20 @@ export function describeChanges({ source, apng, cutout, changes }) {
   }
 
   // 時間
-  if (repeats > 1) {
+  if (isCycle) {
+    const kept = repeats > 1 ? `在一圈裡重複 ${repeats} 次` : '只取一段'
+    notes.push(`原本是同一段 ${formatSeconds(ms)}的動作一直重複，成品${kept}。`)
+  } else if (repeats > 1) {
     const reason = pictures < minFrames
       ? `只有 ${pictures} 個畫面，LINE 至少要 ${minFrames} 幀`
-      : `一圈 ${formatSeconds(source.ms)}，LINE 只收整數秒`
+      : `一圈 ${formatSeconds(ms)}，LINE 只收整數秒`
     notes.push(`動作在一圈裡重複 ${repeats} 次：原本${reason}。`)
   }
   if (Math.abs(speed - 1) >= 0.05) {
     const change = `播放${speed > 1 ? '變快' : '變慢'}，是原本的 ${speed.toFixed(1)} 倍`
-    const before = `${repeats > 1 ? '重複後' : '原本'}一圈 ${formatSeconds(source.ms * repeats)}`
-    notes.push(source.ms > maxSeconds * 1000
+    const lap = isCycle ? '一段' : '一圈'
+    const before = `${repeats > 1 ? '重複後一圈' : `原本${lap}`} ${formatSeconds(ms * repeats)}`
+    notes.push(ms > maxSeconds * 1000
       ? `${change}：${before}，LINE 最多 ${maxSeconds} 秒。想保留原速，請先把${isVideo ? '影片' : ' GIF '}剪短。`
       : `${change}：${before}，LINE 只收整數秒，所以調成 ${formatSeconds(apng.loopMs)}。`)
   }

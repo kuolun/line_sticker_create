@@ -5,7 +5,7 @@
 import { LINE_SPEC, checkSpec } from './lineSpec.js'
 import { ConvertError } from './convertError.js'
 import { parseGif, forEachFrame } from './gifDecoder.js'
-import { planTimeline } from './timeline.js'
+import { planTimeline, takeOneCycle } from './timeline.js'
 import { BackgroundFinder } from './background.js'
 import { createCutter } from './cutout.js'
 import { choosePockets } from './pockets.js'
@@ -21,6 +21,7 @@ const MIN_LEFT_RATIO = 0.001 // 去背後剩不到 0.1%，就是整個角色都�
 const LITTLE_LEFT_RATIO = 0.02 // 剩不到 2%，可能只剩眼睛和嘴巴，要提醒使用者看一下
 const MIN_MOVING_RATIO = 0.0005 // 和第一幀比，明顯不同的地方不到萬分之五，看起來就是不會動
 const NOISE_RANGE = 24 // 影片壓縮會讓靜止的畫面也有小變化，差這麼多以上才算不同
+const SKETCH_POINTS = 4096 // 比較兩個畫面差多少時，只看這麼多個點
 
 /**
  * @param {object} source - GIF 是 { kind: 'gif', bytes }；影片是 readVideo() 的結果
@@ -35,9 +36,11 @@ export function convert(source, options = {}, onProgress = () => {}) {
   const clip = openClip(source)
 
   // 第一趟：找出哪些幀真的有變化、每個畫面的圖案在哪裡
-  const pictures = scan(clip, (ratio) => onProgress(ratio * 25))
-  if (pictures.length === 1) throw new ConvertError(clip.stillMessage)
-  const plan = planTimeline(pictures.map((picture) => picture.duration))
+  const all = scan(clip, (ratio) => onProgress(ratio * 25))
+  if (all.length === 1) throw new ConvertError(clip.explainStill())
+  const pictures = source.kind === 'gif' ? takeOneCycle(all) : all
+  const durations = pictures.map((picture) => picture.duration)
+  const plan = planTimeline(durations, (a, b) => countChanged(pictures[a].sketch, pictures[b].sketch))
 
   // 第二趟：只留下選中的畫面，之後都用這一份
   const stage = collect(clip, pictures, plan, (ratio) => onProgress(25 + ratio * 10))
@@ -79,6 +82,8 @@ export function convert(source, options = {}, onProgress = () => {}) {
       speed: plan.speed,
       repeats: plan.repeats,
       pictures: pictures.length,
+      ms: durations.reduce((total, duration) => total + duration, 0),
+      isCycle: pictures.length < all.length, // 原本就是同一段動作一直重複，pictures 和 ms 只算其中一段
       trimmed: view.width < 0.999 || view.height < 0.999,
       area: { width: area.width, height: area.height }, // 裁掉空白後，縮放之前的大小
       colors, // null 代表沒有降色
@@ -100,7 +105,7 @@ function openClip(source) {
       frames,
       each: (visit) => frames.every((frame, index) => visit(frame.pixels, index) !== false),
       describe: () => ({ ...original, frameCount: frames.length }), // 影片的幀數指的是取了幾個畫面
-      stillMessage: '這段影片從頭到尾都是同一個畫面，不會動。LINE 會直接擋下這種檔案，請換一段有動作的影片。'
+      explainStill: () => `從影片裡平均取了 ${frames.length} 個畫面，每個都一樣，轉出來不會動，LINE 會直接擋下。${original.ms > LINE_SPEC.maxSeconds * 1000 ? '請先剪出有動作的那幾秒再轉。' : '請換一段有動作的影片。'}`
     }
   }
 
@@ -119,13 +124,15 @@ function openClip(source) {
       bytes: source.bytes.length,
       damaged: gif.damaged
     }),
-    stillMessage: frames.length === 1
-      ? '這個 GIF 只有一個畫面，不會動。LINE 動態貼圖至少要有兩個不同的畫面。'
-      : '這個 GIF 的每一幀都一樣，不會動。LINE 會直接擋下這種檔案，請換一個有動作的 GIF。'
+    explainStill: () => { // 畫面資料有沒有缺，讀完才知道
+      if (gif.damaged) return '這個 GIF 檔不完整，讀得到的部分只有一個畫面，不會動。請重新下載或重新匯出一次。'
+      if (frames.length === 1) return '這個 GIF 只有一個畫面，不會動。LINE 動態貼圖至少要有兩個不同的畫面。'
+      return '這個 GIF 的每一幀都一樣，不會動。LINE 會直接擋下這種檔案，請換一個有動作的 GIF。'
+    }
   }
 }
 
-/** 連續幾幀一樣就合併成一個畫面，並記下每個畫面的圖案範圍 */
+/** 連續幾幀一樣就合併成一個畫面，並記下每個畫面的編號（一樣的畫面編號一樣）、圖案範圍、縮小的樣子 */
 function scan(clip, onProgress) {
   const pictures = []
   const shown = new Uint32Array(clip.width * clip.height)
@@ -137,7 +144,13 @@ function scan(clip, onProgress) {
       pictures[pictures.length - 1].duration += delayMs
       return
     }
-    pictures.push({ index, duration: delayMs, box: findPattern(canvas, clip.width, clip.height) })
+    pictures.push({
+      index,
+      duration: delayMs,
+      id: hash(canvas),
+      box: findPattern(canvas, clip.width, clip.height),
+      sketch: takeSketch(canvas, clip.width, clip.height)
+    })
     shown.set(canvas)
   })
   return pictures
@@ -281,18 +294,39 @@ function isOpaque(frames) {
 }
 
 function isBarelyMoving(frames) {
-  const [first] = frames
-  return frames.every((frame) => {
-    let changed = 0
-    for (let i = 0; i < frame.length; i++) {
-      for (let shift = 0; shift < 32; shift += 8) {
-        if (Math.abs(((frame[i] >>> shift) & 255) - ((first[i] >>> shift) & 255)) <= NOISE_RANGE) continue
-        changed++
-        break
-      }
+  return frames.every((frame) => countChanged(frame, frames[0]) < frame.length * MIN_MOVING_RATIO)
+}
+
+/** 兩個畫面有幾個像素明顯不同 */
+function countChanged(a, b) {
+  let changed = 0
+  for (let i = 0; i < a.length; i++) {
+    for (let shift = 0; shift < 32; shift += 8) {
+      if (Math.abs(((a[i] >>> shift) & 255) - ((b[i] >>> shift) & 255)) <= NOISE_RANGE) continue
+      changed++
+      break
     }
-    return changed < frame.length * MIN_MOVING_RATIO
+  }
+  return changed
+}
+
+/** 平均抽一些點，當成縮小的畫面。點的位置不排成格子（R2 數列），角色只移動一點點也看得出來 */
+function takeSketch(canvas, width, height) {
+  return Uint32Array.from({ length: SKETCH_POINTS }, (_, i) => {
+    const x = Math.floor(((i * 0.7548776662466927) % 1) * width)
+    const y = Math.floor(((i * 0.5698402909980532) % 1) * height)
+    return canvas[y * width + x]
   })
+}
+
+/** 把整個畫面算成一個數字，畫面一樣數字就一樣 */
+function hash(canvas) {
+  let value = 0
+  for (let i = 0; i < canvas.length; i++) {
+    value = Math.imul(value ^ canvas[i], 0x9e3779b1)
+    value ^= value >>> 15
+  }
+  return value
 }
 
 function encode(frames, plan, size, onProgress) {

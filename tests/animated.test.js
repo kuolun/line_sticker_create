@@ -111,6 +111,31 @@ test('時間安排：幀數太多時平均抽掉，停很久的畫面一定留�
   assert.ok(Math.abs(held.delayMs * speed - 1000) < 60, `停留 ${held.delayMs} 毫秒`)
 })
 
+test('時間安排：來回抖動的動作，抽掉畫面以後還是會抖；一般的動作照樣平均抽', () => {
+  const durations = Array(40).fill(50)
+  const place = (i) => i + (i % 2) * 12 // 一邊左右抖，一邊慢慢往右
+  const shaking = planTimeline(durations, (a, b) => Math.abs(place(a) - place(b))).slots.map((slot) => slot.frame % 2)
+  assert.ok(shaking.filter((side, i) => side !== shaking[i + 1]).length >= 18, shaking.join(' '))
+
+  const moving = planTimeline(durations, (a, b) => Math.abs(a - b))
+  assert.deepEqual(moving, planTimeline(durations))
+})
+
+test('時間安排：同一段動作一直重複的 GIF，只拿一段來轉，速度和原本一樣', () => {
+  const shake = (delays) => convertGif(makeGif(120, 120, COLORS, delays.map((delay, i) => ({
+    pixels: square(120, 120, 40 + (i % 2) * 10, 40, 40), delay
+  }))))
+  const result = shake(Array.from({ length: 40 }, (_, i) => (i % 4 === 3 ? 6 : 5))) // 每格的時間差一點點也算
+  assert.deepEqual([result.apng.loopMs, result.apng.frameCount, result.changes.repeats], [1000, 18, 9])
+  assert.ok(Math.abs(result.changes.speed - 1) < 0.06)
+  assert.match(describeChanges(result).join(''), /同一段 0.1.*重複 9 次/)
+
+  const held = shake([...Array(39).fill(5), 60]) // 最後停一下，就不是整段重複，但還是要抖
+  assert.equal(held.changes.isCycle, false)
+  const still = held.frames.filter(({ pixels }, i) => i > 0 && Buffer.compare(Buffer.from(pixels.buffer), Buffer.from(held.frames[i - 1].pixels.buffer)) === 0)
+  assert.ok(still.length <= 1, `有 ${still.length} 幀沒動`)
+})
+
 test('尺寸：永遠在 320×270 以內、至少一邊 270、寬高是偶數；本來就合規的不動', () => {
   for (let width = 1; width <= 1200; width += 7) {
     for (let height = 1; height <= 1200; height += 11) {
@@ -156,7 +181,7 @@ test('轉檔：被抽掉的畫面不影響裁切範圍，成品四周不會留�
   const dropped = durations.findIndex((_, i) => !used.has(i))
   const frames = durations.map((_, i) => ({
     // 只有被抽掉的那個畫面，圖案會碰到最上面一列
-    pixels: square(120, 120, 40 + i, 60, 20).map((color, at) => (i === dropped && at < 120 ? 2 : color)),
+    pixels: square(120, 120, 40 + i, 60, 20).map((color, at) => (i === dropped && at === 60 ? 2 : color)),
     transparent: 0,
     disposal: 2
   }))
@@ -240,6 +265,12 @@ test('轉檔：不會動的 GIF 要擋下來並說明原因', () => {
   const still = { pixels: square(300, 200, 10, 10, 50) }
   assert.throws(() => convertGif(makeGif(300, 200, COLORS, [still])), /只有一個畫面/)
   assert.throws(() => convertGif(makeGif(300, 200, COLORS, Array(10).fill(still))), /每一幀都一樣/)
+
+  // 檔案沒下載完的，不能說成「只有一個畫面」
+  const whole = movingSquare(3)
+  assert.throws(() => convertGif(whole.subarray(0, Math.floor(whole.length * 0.5))), /檔不完整/)
+  const cutShort = { pixels: still.pixels.slice(0, 300 * 20) }
+  assert.throws(() => convertGif(makeGif(300, 200, COLORS, [still, cutShort])), /檔不完整/)
 })
 
 test('轉檔：不是 GIF 或壞掉的檔案要有看得懂的說明', () => {
@@ -382,7 +413,7 @@ test('影片：畫面轉成合規的貼圖，說明文字講的是影片', () =>
   assert.doesNotMatch(notes, /GIF/)
 
   frames.forEach((frame) => { frame.pixels = frames[0].pixels })
-  assert.throws(() => convert({ kind: 'video', width: 640, height: 360, frames, original }), /這段影片從頭到尾都是同一個畫面/)
+  assert.throws(() => convert({ kind: 'video', width: 640, height: 360, frames, original }), /平均取了 20 個畫面，每個都一樣.*剪出有動作的那幾秒/)
 })
 
 test('影片：靜止的畫面加上壓縮雜訊，要提醒幾乎沒有在動；眨眼這種小動作不算', () => {
