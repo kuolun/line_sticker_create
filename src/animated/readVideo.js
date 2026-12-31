@@ -110,9 +110,19 @@ function createGrabber(video) {
     read() {
       context.clearRect(0, 0, width, height) // 背景透明的影片，不清掉會疊到前一個畫面
       context.drawImage(video, 0, 0, width, height)
-      return new Uint32Array(context.getImageData(0, 0, width, height).data.buffer)
+      return cleanAlpha(new Uint32Array(context.getImageData(0, 0, width, height).data.buffer))
     }
   }
+}
+
+/** 背景透明的影片，壓縮後透明的地方會變成「幾乎透明」。眼睛看不出來，但四周的空白就裁不掉 */
+function cleanAlpha(pixels) {
+  for (let i = 0; i < pixels.length; i++) {
+    const alpha = pixels[i] >>> 24
+    if (alpha < 16) pixels[i] = 0
+    else if (alpha >= 240) pixels[i] |= 0xff000000
+  }
+  return pixels
 }
 
 /** 執行 start，等影片發出 event。讀取失敗、太久沒反應、使用者取消，都會丟出錯誤 */
