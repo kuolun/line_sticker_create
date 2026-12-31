@@ -3,14 +3,14 @@ import React from 'react'
 const STRENGTHS = [
   { id: 'weak', name: '弱', hint: '角色被去掉一塊時選這個，淡影子會留著' },
   { id: 'normal', name: '中', hint: '大部分情況' },
-  { id: 'strong', name: '強', hint: '背景還有殘留時選這個' }
+  { id: 'strong', name: '強', hint: '角色邊緣還留著一圈背景色時選這個' }
 ]
 
 const CHANGE_BACKGROUND = '請 AI 重新生成時可以加一句「純白色背景」，角色本身很白的話，改成「純綠色背景」。'
 const FILM_AGAIN = '如果是自己拍的，請在單一顏色的牆壁或紙張前面重拍一次。如果是 AI 做的，'
 
 /**
- * 去背的開關、力道、復原
+ * 去背的開關和力道
  * @param {object} cutout - convert() 說這次去背的結果
  * @param {boolean} isVideo
  * @param {object} options - 使用者目前的設定
@@ -62,12 +62,7 @@ function CutoutPanel({ cutout, isVideo, options, notice, onChange }) {
 
       {state === 'removed' && (
         <p>
-          還有沒去乾淨的地方，例如手臂和身體中間的空隙、腳下的影子，在上面的貼圖直接點那裡。文字裡有很多小空隙時，按住拖一個框，一次去掉。每一幀都會一起改。
-          {options.spots.length > 0 && (
-            <button type="button" className="link-button" onClick={() => onChange({ ...options, spots: options.spots.slice(0, -1) })}>
-              復原上一步
-            </button>
-          )}
+          還有沒去乾淨的地方，例如手臂和身體中間的空隙、腳下的影子，在上面的貼圖直接點那裡。文字裡有很多小空隙時，按住往旁邊拖一個框，一次去掉。每一幀都會一起改，改錯了按貼圖下面的「復原上一步」。
         </p>
       )}
       {notice && <p className="animated-warning" role="status">{notice}</p>}

@@ -103,9 +103,9 @@
   cursor: crosshair;
 }
 
-/* 停住以後手指是用來框範圍，不是捲動網頁 */
+/* 停住以後，手指往旁邊拖是框範圍。上下滑還是捲動網頁，才不會想看下面卻框到角色 */
 .sticker-screen.is-pickable.is-stopped {
-  touch-action: none;
+  touch-action: pan-y pinch-zoom;
 }
 
 .sticker-box {

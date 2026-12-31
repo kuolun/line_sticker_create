@@ -115,16 +115,20 @@ function AnimatedMode() {
       width: width * view.width,
       height: height * view.height
     }
-    const converted = await changeOptions({ ...options, spots: [...options.spots, spot] })
-    const hit = converted?.cutout.hits?.at(-1)
-    if (hit !== 'gone' && hit !== 'nothing') return
-    setOptions(options) // 沒有去掉東西的不用記，按復原才會退到真正有用的那一步
-    if (hit === 'nothing') {
+    const spots = [...options.spots, spot]
+    const converted = await changeOptions({ ...options, spots })
+    const hits = converted?.cutout.hits
+    if (!hits) return
+    // 沒有去掉東西的不用記，按復原才會退到真正有用的那一步
+    setOptions({ ...options, spots: spots.filter((_, i) => hits[i] === 'pocket' || hits[i] === 'shade') })
+    if (hits.at(-1) === 'nothing') {
       setCutoutNotice(width > 0
         ? '剛剛框的範圍裡沒有完整的空隙，所以沒有去掉東西。要框住空隙的一大半才算。'
         : '剛剛點的地方不是背景色，也不是影子，所以沒有去掉東西。')
     }
   }
+
+  const undoSpot = () => changeOptions({ ...options, spots: options.spots.slice(0, -1) })
 
   const handleSelect = (e) => {
     handleFile(e.target.files[0])
@@ -211,6 +215,7 @@ function AnimatedMode() {
                       height={result.apng.height}
                       isUpdating={progress !== null}
                       onPick={result.cutout.state === 'removed' ? addSpot : undefined}
+                      onUndo={options.cutout !== 'off' && options.spots.length > 0 ? undoSpot : undefined}
                     />
                     <p className="animated-file-info">
                       {!result.changes.opaque && <>藍色是 LINE 聊天室的底色，不是貼圖的一部分。<br /></>}

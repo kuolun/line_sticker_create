@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react'
 
 const MIN_DRAG = 6 // 拖超過幾個像素才算框，沒超過就是點
 const MAX_LAG_MS = 50 // 分頁在背景時計時會變慢，回來後不要一口氣追趕
+const DOUBLE_CLICK_MS = 350
 
 /**
  * 播放轉好的貼圖。停住以後，可以點或框出沒去乾淨的地方
@@ -9,13 +10,15 @@ const MAX_LAG_MS = 50 // 分頁在背景時計時會變慢，回來後不要一�
  * @param {Array<{pixels: Uint32Array, delayMs: number, picture: number}>} props.frames - convert() 的結果
  * @param {(spot: {frame, x, y, width, height}) => void} [props.onPick]
  *   位置用貼圖寬高的比例表示（0 到 1），點的時候寬高是 0。不給就只能看
+ * @param {() => void} [props.onUndo] - 不給就不顯示復原
  */
-function StickerPlayer({ frames, width, height, isUpdating, onPick }) {
+function StickerPlayer({ frames, width, height, isUpdating, onPick, onUndo }) {
   const [index, setIndex] = useState(0)
   const [isPaused, setPaused] = useState(false) // 按了暫停
   const [isHovered, setHovered] = useState(false) // 滑鼠停在上面
   const [drag, setDrag] = useState(null) // 正在拖的框，from 和 to 是 0 到 1 的比例
   const canvas = useRef(null)
+  const lastPick = useRef(-Infinity)
 
   const isStopped = isPaused || Boolean(onPick && isHovered)
   const current = Math.min(index, frames.length - 1)
@@ -61,6 +64,8 @@ function StickerPlayer({ frames, width, height, isUpdating, onPick }) {
     setDrag(null)
     const box = toBox({ from: drag.from, to: locate(e) })
     const isBox = Math.max(box.width * canvas.current.clientWidth, box.height * canvas.current.clientHeight) > MIN_DRAG
+    if (e.timeStamp - lastPick.current < DOUBLE_CLICK_MS) return // 連點兩下只算一下
+    lastPick.current = e.timeStamp
     onPick({ frame: frames[current].picture, ...(isBox ? box : { ...drag.from, width: 0, height: 0 }) })
   }
 
@@ -96,9 +101,10 @@ function StickerPlayer({ frames, width, height, isUpdating, onPick }) {
         />
         <span>{current + 1} / {frames.length}</span>
       </div>
-      {onPick && (
+      {(onPick || onUndo) && (
         <p className="sticker-hint">
-          {isStopped ? '點一下，或按住拖一個框，去掉那裡的背景' : '滑鼠移上去，或用手指點一下，就會停住'}
+          {onPick && (isStopped ? '點一下，或按住往旁邊拖一個框，去掉那裡的背景' : '滑鼠移上去，或用手指點一下，就會停住')}
+          {onUndo && <button type="button" className="link-button" onClick={onUndo}>復原上一步</button>}
         </p>
       )}
     </div>
