@@ -4,19 +4,20 @@ const { minFrames, maxFrames, maxSeconds } = LINE_SPEC
 
 /**
  * 把轉檔時動過的地方寫成白話說明
- * @param {object} result - convertGif() 的結果
+ * @param {object} result - convert() 的結果
  * @returns {string[]}
  */
-export function describeChanges({ source, apng, changes }) {
+export function describeChanges({ source, apng, cutout, changes }) {
   const { area, repeats, speed, pictures } = changes
+  const isVideo = source.kind === 'video'
   const notes = []
 
   // 尺寸
-  if (area.width < source.width || area.height < source.height) {
-    notes.push('裁掉四周的透明空白：LINE 動態貼圖不要留白。')
+  if (changes.trimmed) {
+    notes.push(`${cutout.state === 'removed' ? '去背後' : ''}裁掉四周的透明空白：LINE 動態貼圖不要留白。`)
   }
   if (Math.min(apng.width / area.width, apng.height / area.height) > 1.05) {
-    notes.push(`圖案從 ${area.width}×${area.height} 放大到 ${apng.width}×${apng.height}，會變糊。想要清楚一點，請用大一點的 GIF。`)
+    notes.push(`圖案從 ${area.width}×${area.height} 放大到 ${apng.width}×${apng.height}，會變糊。想要清楚一點，請用圖案大一點的${isVideo ? '影片' : ' GIF'}。`)
   }
 
   // 時間
@@ -30,12 +31,15 @@ export function describeChanges({ source, apng, changes }) {
     const change = `播放${speed > 1 ? '變快' : '變慢'}，是原本的 ${speed.toFixed(1)} 倍`
     const before = `${repeats > 1 ? '重複後' : '原本'}一圈 ${formatSeconds(source.ms * repeats)}`
     notes.push(source.ms > maxSeconds * 1000
-      ? `${change}：${before}，LINE 最多 ${maxSeconds} 秒。想保留原速，請先把 GIF 剪短。`
+      ? `${change}：${before}，LINE 最多 ${maxSeconds} 秒。想保留原速，請先把${isVideo ? '影片' : ' GIF '}剪短。`
       : `${change}：${before}，LINE 只收整數秒，所以調成 ${formatSeconds(apng.loopMs)}。`)
   }
 
   // 幀數
   const planned = pictures * repeats
+  if (isVideo && pictures === source.frameCount) { // 取到重複的畫面，代表影片本來就沒幾張，已經全部用上
+    notes.push(`從影片裡平均取 ${pictures} 個畫面：LINE 最多收 ${maxFrames} 幀，所以動作會比影片跳一點。`)
+  }
   if (planned > maxFrames) {
     notes.push(repeats > 1
       ? `重複後共 ${planned} 幀，平均抽掉 ${planned - apng.frameCount} 幀：LINE 最多收 ${maxFrames} 幀。`

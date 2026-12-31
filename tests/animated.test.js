@@ -5,9 +5,10 @@ import { planTimeline } from '../src/animated/timeline.js'
 import { fitSize, smallestSize } from '../src/animated/resize.js'
 import { reduceColors } from '../src/animated/palette.js'
 import { encodeApng, inspectApng, makeEndlessCopy } from '../src/animated/apng.js'
-import { convertGif } from '../src/animated/convertGif.js'
+import { convert } from '../src/animated/convert.js'
 import { ConvertError } from '../src/animated/convertError.js'
 import { describeChanges } from '../src/animated/describeChanges.js'
+import { recognize } from '../src/animated/openFile.js'
 import { makeGif, decodeApng, makeRandom } from './helpers.js'
 
 const COLORS = [[255, 255, 255], [220, 40, 40], [40, 90, 220], [20, 20, 20]]
@@ -31,6 +32,9 @@ function square(w, h, left, top, size, color = 1, background = 0) {
     return x >= left && x < left + size && y >= top && y < top + size ? color : background
   })
 }
+
+/** 轉檔但不去背。去背另外測 */
+const convertGif = (bytes, options = { cutout: 'off' }) => convert({ kind: 'gif', bytes }, options)
 
 const movingSquare = (count, options = {}) => makeGif(300, 200, COLORS,
   Array.from({ length: count }, (_, i) => ({ pixels: square(300, 200, 10 + i * 5, 50, 60), ...options })))
@@ -245,6 +249,120 @@ test('轉檔：檔案內容被改壞時，只會成功或給出說明，不會�
       assert.ok(error instanceof ConvertError, error.stack)
     }
   }
+})
+
+/** 白底上一個會移動的深色空心圓環，中間也是白的 */
+const movingRing = (count = 8) => makeGif(300, 200, COLORS, Array.from({ length: count }, (_, i) => ({
+  pixels: Array.from({ length: 300 * 200 }, (_, at) => {
+    const away = Math.hypot((at % 300) - 120 - i * 2, Math.floor(at / 300) - 100)
+    return away < 60 && away > 25 ? 3 : 0
+  })
+})))
+
+test('去背：純色背景自動去掉，再裁掉四周的空白', () => {
+  const { file, cutout, checks, changes, view } = convert({ kind: 'gif', bytes: movingRing() })
+  assert.deepEqual(cutout, { state: 'removed', color: [255, 255, 255], isSolid: true, hits: [] })
+  assert.ok(checks.every((check) => check.ok))
+  assert.equal(changes.opaque, false)
+  assert.ok(changes.trimmed)
+
+  // 圓環從 x=60 移動到 x=194，y 從 40 到 160
+  assert.ok(Math.abs(view.x * 300 - 61) <= 1 && Math.abs(view.width * 300 - 133) <= 2, JSON.stringify(view))
+  assert.ok(Math.abs(view.y * 200 - 41) <= 1 && Math.abs(view.height * 200 - 119) <= 2, JSON.stringify(view))
+
+  const { width, frames } = decodeApng(file)
+  const alphaAt = (x, y) => frames[0].rgba[(y * width + x) * 4 + 3]
+  assert.equal(alphaAt(2, 2), 0)
+  assert.equal(alphaAt(Math.round(((120 / 300 - view.x) / view.width) * width), 135), 255, '圓環中間是白的，但沒有連到外面，先留著')
+})
+
+test('去背：點過的地方，每個畫面都一起去掉', () => {
+  const spots = [{ x: 125 / 300, y: 0.5 }, { x: 0.01, y: 0.01 }]
+  const { file, cutout, view } = convert({ kind: 'gif', bytes: movingRing() }, { spots })
+  assert.deepEqual(cutout.hits, [true, false])
+  const { width, frames } = decodeApng(file)
+  frames.forEach(({ rgba }, i) => {
+    const x = Math.round((((120 + i * 2) / 300 - view.x) / view.width) * width)
+    assert.equal(rgba[(135 * width + x) * 4 + 3], 0, `第 ${i + 1} 幀`)
+  })
+})
+
+test('去背：本來就透明、背景複雜、關掉去背，都維持原樣並說明原因', () => {
+  const stateOf = (bytes, options) => convert({ kind: 'gif', bytes }, options).cutout.state
+  assert.equal(stateOf(movingRing(), { cutout: 'off' }), 'off')
+
+  const clear = Array.from({ length: 6 }, (_, i) => ({ pixels: square(300, 200, 40 + i * 9, 50, 60), transparent: 0, disposal: 2 }))
+  assert.equal(stateOf(makeGif(300, 200, COLORS, clear)), 'transparent')
+
+  const tiles = (_, at) => (Math.floor((at % 300) / 20) * 7 + Math.floor(at / 6000) * 5) % 4
+  const complex = Array.from({ length: 6 }, (_, i) => ({
+    pixels: square(300, 200, 40 + i * 9, 50, 60, 1, CLEAR).map((color, at) => (color === CLEAR ? tiles(color, at) : color))
+  }))
+  assert.equal(stateOf(makeGif(300, 200, COLORS, complex)), 'complex')
+  assert.equal(stateOf(makeGif(300, 200, COLORS, complex), { cutout: 'on' }), 'removed', '使用者堅持要去就照做')
+})
+
+test('去背：整個角色都會被去掉時就不去，也不會當掉', () => {
+  const nearlyWhite = [[255, 255, 255], [245, 245, 245]]
+  const frames = Array.from({ length: 6 }, (_, i) => ({ pixels: square(300, 200, 40 + i * 9, 50, 60) }))
+  const { cutout, checks } = convert({ kind: 'gif', bytes: makeGif(300, 200, nearlyWhite, frames) })
+  assert.equal(cutout.state, 'erased')
+  assert.ok(checks.every((check) => check.ok))
+})
+
+test('影片：畫面轉成合規的貼圖，說明文字講的是影片', () => {
+  const frames = Array.from({ length: 20 }, (_, i) => ({
+    delayMs: 400,
+    pixels: Uint32Array.from(square(640, 360, 100 + i * 5, 100, 150), (color) => (color ? 0xff2828dc : 0xffffffff))
+  }))
+  const original = { width: 1920, height: 1080, ms: 8000, bytes: 5000000 }
+  const result = convert({ kind: 'video', width: 640, height: 360, frames, original })
+  assert.ok(result.checks.every((check) => check.ok))
+  assert.equal(result.cutout.state, 'removed')
+  assert.deepEqual(result.source, { kind: 'video', ...original, frameCount: 20 })
+  assert.deepEqual([result.apng.frameCount, result.apng.loopMs, result.changes.speed], [20, 4000, 2])
+  const notes = describeChanges(result).join('')
+  assert.match(notes, /請先把影片剪短/)
+  assert.match(notes, /從影片裡平均取 20 個畫面/)
+  assert.doesNotMatch(notes, /GIF/)
+
+  frames.forEach((frame) => { frame.pixels = frames[0].pixels })
+  assert.throws(() => convert({ kind: 'video', width: 640, height: 360, frames, original }), /這段影片從頭到尾都是同一個畫面/)
+})
+
+test('影片：靜止的畫面加上壓縮雜訊，要提醒幾乎沒有在動；眨眼這種小動作不算', () => {
+  const random = makeRandom(5)
+  const movesLittle = (eyeSize) => convert({
+    kind: 'video',
+    width: 640,
+    height: 360,
+    original: { width: 640, height: 360, ms: 2000, bytes: 1000 },
+    frames: Array.from({ length: 10 }, (_, i) => ({
+      delayMs: 200,
+      pixels: Uint32Array.from({ length: 640 * 360 }, (_, at) => {
+        const isEye = Math.abs((at % 640) - 320) < eyeSize && Math.abs(Math.floor(at / 640) - 180) < eyeSize
+        const grey = (isEye && i % 2 ? 60 : 180) + Math.floor(random() * 10)
+        return (0xff000000 | (grey << 16) | (grey << 8) | grey) >>> 0
+      })
+    }))
+  }, { cutout: 'off' }).changes.barelyMoves
+  assert.equal(movesLittle(0), true)
+  assert.equal(movesLittle(8), false)
+})
+
+test('認檔案：看內容，不看副檔名', () => {
+  const kindOf = (start, type = '') => recognize(Uint8Array.from(Buffer.from(start.padEnd(16, '\0'), 'latin1')), type)
+  assert.equal(kindOf('GIF89a'), 'gif')
+  assert.equal(kindOf('GIF87a'), 'gif')
+  assert.equal(kindOf('\0\0\0\x20ftypisom'), 'video')
+  assert.equal(kindOf('\0\0\0\x14ftypqt  '), 'video')
+  assert.equal(kindOf('\0\0\0\x08wide\0\0\0\0mdat'), 'video') // 舊的 MOV
+  assert.equal(kindOf('\x1a\x45\xdf\xa3'), 'video')
+  assert.equal(kindOf('\0\0\0\x18ftypheic', 'image/heic'), null) // iPhone 照片
+  assert.equal(kindOf('\x89PNG\r\n', 'image/png'), null)
+  assert.equal(kindOf('RIFF\0\0\0\0WEBP', 'image/webp'), null)
+  assert.equal(kindOf('G@\0', 'video/mp2t'), 'video') // 不認得但瀏覽器說是影片，就讓播放器試試看
+  assert.equal(kindOf(''), null)
 })
 
 test('降色：顏色數不超過上限，透明和不透明的地方不變', () => {

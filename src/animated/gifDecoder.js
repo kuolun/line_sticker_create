@@ -13,7 +13,7 @@ const MAX_PIXELS = 50000000 // 畫布上限，避免壞檔宣稱超大尺寸把�
 export function parseGif(bytes) {
   const header = String.fromCharCode(...bytes.subarray(0, 6))
   if (header !== 'GIF87a' && header !== 'GIF89a') {
-    throw new ConvertError('這不是 GIF 檔。目前只能轉 GIF，影片和一般圖片還不行。如果檔名結尾是 .gif，可能只是改過副檔名，請重新下載原檔。')
+    throw new ConvertError('這不是 GIF 檔。如果檔名結尾是 .gif，可能只是改過副檔名，請重新下載原檔。')
   }
 
   const u16 = (at) => bytes[at] | (bytes[at + 1] << 8)

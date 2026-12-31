@@ -3,20 +3,13 @@ import ConvertWorker from './convert.worker.js?worker&inline'
 import { ConvertError } from './convertError.js'
 
 /**
- * @param {File} file
+ * @param {object} source - openFile() 的結果
+ * @param {object} options - 去背的設定，見 convert()
  * @param {(percent: number) => void} onProgress
- * @param {AbortSignal} signal - 使用者換檔案時用來取消
- * @returns {Promise<object>} convertGif() 的結果
+ * @param {AbortSignal} signal - 使用者換檔案或改設定時用來取消
+ * @returns {Promise<object>} convert() 的結果
  */
-export async function convertInBackground(file, onProgress, signal) {
-  let bytes
-  try {
-    bytes = new Uint8Array(await file.arrayBuffer())
-  } catch {
-    throw new ConvertError('讀不到這個檔案，可能已經被移動或刪除。請重新選一次。')
-  }
-  signal.throwIfAborted()
-
+export async function convertInBackground(source, options, onProgress, signal) {
   const worker = new ConvertWorker()
   try {
     return await new Promise((resolve, reject) => {
@@ -27,7 +20,7 @@ export async function convertInBackground(file, onProgress, signal) {
         else reject(new ConvertError(data.message))
       }
       worker.onerror = () => reject(new ConvertError('這個瀏覽器沒辦法執行轉檔。請更新瀏覽器，或改用電腦版 Chrome 再試一次。'))
-      worker.postMessage(bytes, [bytes.buffer])
+      worker.postMessage({ source, options }) // 送複本過去，使用者改設定時才不用重讀檔案
     })
   } finally {
     worker.terminate()

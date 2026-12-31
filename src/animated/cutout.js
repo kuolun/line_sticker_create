@@ -2,19 +2,21 @@
  * 純色背景去背
  *
  * 只去掉「連到畫面外面」的背景色。角色身上一樣顏色的地方（白肚子、額頭的白紋、眼睛的亮點）
- * 和外面隔著外框，不會動到。代價是角色中間圍起來的空隙也會留著，使用者可以自己點掉
+ * 和外面隔著外框，不會動到。代價是角色中間圍起來的空隙、太深的影子也會留著，使用者可以自己點掉
  */
 import { createBackgroundTracer } from './background.js'
 
 const TOLERANCE = { weak: 8, normal: 18, strong: 36 } // 去背力道：和背景色差多少以內算背景。weak 連淡影子都不碰
 const VIVID = 100 // 背景夠鮮豔（例如綠幕）時，角色身上不會剛好有同樣的顏色，中間的空隙也直接去掉
 const CLEAREST = 0.96 // 角色色佔這個比例以上，就當成沒有混到背景
+const DARKEST_SHADE = 0.3 // 使用者點的影子，最暗可以到背景色的幾成
+const SHADE_TINT = 28 // 影子的顏色最多可以比背景偏多少
 
 /**
  * @param {number[]} color - 背景色
  * @param {object} [options]
  * @param {'weak'|'normal'|'strong'} [options.strength]
- * @param {Array<{x: number, y: number}>} [options.spots] - 使用者點過的位置（像素），那裡的背景色也要去掉
+ * @param {Array<{x: number, y: number}>} [options.spots] - 使用者點過的位置（像素），那裡的背景色或影子也要去掉
  * @returns {(canvas: Uint32Array) => {pixels: Uint32Array, hits: boolean[]}}
  *   pixels 是去好背的新畫面，原本的不會改。hits 是每個點有沒有去掉東西
  */
@@ -45,8 +47,9 @@ export function createCutter(width, height, color, { strength = 'normal', spots 
   return (canvas) => {
     load(canvas)
     measureDepth()
-    const { regions, hits } = findRegions()
+    const { regions, found } = findRegions()
     for (let i = 0; i < size; i++) gone[i] = regions[owner[i]].removed ? 1 : 0
+    const hits = spots.map((spot, k) => found[k] || removeShade(spot))
     removeSpecks()
     soften()
     return { pixels: unload(), hits }
@@ -112,7 +115,7 @@ export function createCutter(width, height, color, { strength = 'normal', spots 
       const region = collect(i, gap, regions)
       region.removed = isVivid || region.meetsRemoved
     }
-    const hits = spots.map((spot) => removeAt(spot, regions))
+    const found = spots.map((spot) => removeAt(spot, regions))
 
     // 2. 往旁邊窄的地方長回 gap 格
     let edge = []
@@ -136,7 +139,7 @@ export function createCutter(width, height, color, { strength = 'normal', spots 
       const region = collect(i, 0, regions)
       region.removed = isVivid || (region.meetsRemoved && !region.meetsKept)
     }
-    return { regions, hits: spots.map((spot, k) => hits[k] || removeAt(spot, regions)) }
+    return { regions, found: spots.map((spot, k) => found[k] || removeAt(spot, regions)) }
   }
 
   /** 從 start 開始，把深度超過 minDepth、連在一起的像素收成一塊 */
@@ -163,22 +166,75 @@ export function createCutter(width, height, color, { strength = 'normal', spots 
     return region
   }
 
-  /** 去掉使用者點的那一塊。點得不夠準也沒關係，附近最近的一塊就算 */
-  function removeAt({ x, y }, regions) {
+  /** 去掉使用者點的那一塊背景色。點得不夠準也沒關係，附近最近的一塊就算 */
+  function removeAt(spot, regions) {
+    const at = findNear(spot, (i) => owner[i] !== 0 && !regions[owner[i]].removed)
+    if (at < 0) return false
+    regions[owner[at]].removed = true
+    return true
+  }
+
+  /** 點的地方不是背景色，但看起來是影子（背景色變暗，顏色只偏一點），就把那片影子去掉 */
+  function removeShade(spot) {
+    const shadeAt = (i) => {
+      if (gone[i] || owner[i] !== 0 || front[i] >>> 24 === 0) return null
+      const pixel = [0, 8, 16].map((shift) => (front[i] >>> shift) & 255)
+      const light = dot(pixel, color) / dot(color, color)
+      const tint = pixel.map((value, c) => value - color[c] * light)
+      return light >= DARKEST_SHADE && light < 1 && Math.max(...tint.map(Math.abs)) <= SHADE_TINT ? pixel : null
+    }
+    const start = findNear(spot, (i) => shadeAt(i) !== null)
+    if (start < 0) return false
+
+    // 同一片影子只有深淺不同，顏色都落在「背景色到點的那個顏色」這條線上
+    const toShade = shadeAt(start).map((value, c) => value - color[c])
+    const isSame = (i) => {
+      const pixel = shadeAt(i)
+      if (!pixel) return false
+      const away = pixel.map((value, c) => value - color[c])
+      const depth = dot(away, toShade) / dot(toShade, toShade)
+      return away.every((value, c) => Math.abs(value - toShade[c] * depth) <= tolerance)
+    }
+    // 黑色外框的邊緣也是灰的，但只有一兩個像素寬。四周都是影子或背景的像素才往外走，就不會沿著外框一路去掉
+    const checked = owner.map((id) => (id === 0 ? 0 : 2)) // 1 = 同一片影子，2 = 不是
+    const isShade = (i) => {
+      if (checked[i] === 0) checked[i] = isSame(i) ? 1 : 2
+      return checked[i] === 1
+    }
+    const isInside = (i) => around.every((offset) => gone[i + offset] || isShade(i + offset))
+    const first = findNear(spot, (i) => isShade(i) && isInside(i))
+    if (first < 0) return false
+
+    const taken = [first]
+    const seen = new Set(taken)
+    for (const from of taken) {
+      if (!isInside(from)) continue
+      for (const offset of around) {
+        const at = from + offset
+        if (seen.has(at) || !isShade(at)) continue
+        seen.add(at)
+        taken.push(at)
+      }
+    }
+    for (const at of taken) gone[at] = 1
+    return true
+  }
+
+  /** 離 spot 最近、符合條件的像素。附近找不到就回傳 -1 */
+  function findNear({ x, y }, isWanted) {
     const reach = Math.max(1, Math.round(scale / 60))
-    let nearest = null
+    let nearest = -1
     let best = Infinity
     for (let py = Math.max(0, y - reach); py <= Math.min(height - 1, y + reach); py++) {
       for (let px = Math.max(0, x - reach); px <= Math.min(width - 1, x + reach); px++) {
-        const region = regions[owner[(py + 1) * stride + px + 1]]
         const away = Math.hypot(px - x, py - y)
-        if (region === regions[0] || region.removed || away >= best) continue
-        nearest = region
+        const at = (py + 1) * stride + px + 1
+        if (away >= best || !isWanted(at)) continue
+        nearest = at
         best = away
       }
     }
-    if (nearest) nearest.removed = true
-    return nearest !== null
+    return nearest
   }
 
   /** 背景上零星的雜點也去掉，不然裁掉四周空白時會被它們撐大 */
@@ -275,4 +331,8 @@ export function createCutter(width, height, color, { strength = 'normal', spots 
     }
     return ((Math.round(alpha * 255) << 24) | (front[pure] & 0xffffff)) >>> 0
   }
+}
+
+function dot(a, b) {
+  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }

@@ -105,6 +105,21 @@ test('去背：角色中間圍起來的空隙先留著，點一下才去掉', ()
   assert.deepEqual(clicked.hits, [true, false], '點在已經透明的地方，要說沒有去掉東西')
 })
 
+test('去背：邊緣很清楚的影子先留著，點一下整片去掉，外框和角色不受影響', () => {
+  const shadow = [120, 190, 40, [200, 200, 200]]
+  const canvas = draw(WHITE, [shadow, ...outlined])
+  assert.equal(alphaAt(cut(canvas, WHITE).pixels, 120, 215), 255)
+
+  const clicked = cut(canvas, WHITE, { spots: [{ x: 120, y: 215 }] })
+  assert.deepEqual(clicked.hits, [true])
+  assert.ok(countVisible(clicked.pixels) < countVisible(cut(draw(WHITE, outlined), WHITE).pixels) * 1.02)
+  assert.equal(alphaAt(clicked.pixels, 120, 140), 255, '白肚子要留著')
+
+  const onBody = cut(canvas, WHITE, { spots: [{ x: 120, y: 80 }] })
+  assert.deepEqual(onBody.hits, [false], '點在角色的顏色上，不會去掉角色')
+  assert.equal(alphaAt(onBody.pixels, 120, 80), 255)
+})
+
 test('去背：綠幕中間的空隙直接去掉，邊緣不留綠色', () => {
   const canvas = draw(GREEN, [[120, 120, 70, ORANGE], [120, 120, 40, GREEN]])
   const { color, isSolid } = findBackground(canvas)

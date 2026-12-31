@@ -7,7 +7,9 @@
 const SEED_RANGE = 16 // 最外圈的方格和背景色差這麼多以內，就從那裡開始往內走
 const STEP_RANGE = 12 // 和旁邊每一格都差這麼多以內，才走得過去
 const TINT_RANGE = 10 // 扣掉明暗變化之後，顏色最多可以差多少
-const DARKEST = 0.55 // 影子最暗可以到背景色的幾成
+const SHADE_STEP = 24 // 影子越靠近角色變得越快。已經在影子裡、顏色又完全沒偏時，放寬到這麼多
+const SHADE_TINT = 4
+const DARKEST = 0.35 // 影子最暗可以到背景色的幾成
 const BRIGHTEST = 1.35
 const MIN_PAINT = 0.03 // 同樣深的灰平平一片，占畫面這麼多以上，就是角色而不是影子
 const MIN_SHARE = 0.7 // 上、左、右三邊有七成走得到，才算純色背景
@@ -134,9 +136,11 @@ function walk(grid, background, followLight = true) {
   }
   // 影子的明暗是慢慢變的，角色的邊緣是突然變的。旁邊只要有一格差很多，就是碰到邊緣了
   const isSmooth = (at) => {
+    const light = lightOf(color, at, background)
+    const limit = followLight && light < 0.95 && difference(color, at, background, light) <= SHADE_TINT ? SHADE_STEP : STEP_RANGE
     for (let side = 0; side < 4; side++) {
       const next = neighbour(at, side, cols, rows)
-      if (next >= 0 && count[next] > 0 && differenceBetween(color, at, next) > STEP_RANGE) return false
+      if (next >= 0 && count[next] > 0 && differenceBetween(color, at, next) > limit) return false
     }
     return true
   }

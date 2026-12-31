@@ -5,7 +5,7 @@ import AnimatedMode from './AnimatedMode'
 
 const MODES = [
   { id: 'static', name: '靜態貼圖', hint: 'AI 生成，用自己的 API Key', Page: App },
-  { id: 'animated', name: '動態貼圖', hint: 'GIF 轉檔，不用 API Key', Page: AnimatedMode }
+  { id: 'animated', name: '動態貼圖', hint: 'GIF、影片轉檔，不用 API Key', Page: AnimatedMode }
 ]
 
 /**

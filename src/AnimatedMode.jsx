@@ -1,21 +1,28 @@
 import React, { useEffect, useRef, useState } from 'react'
 import './AnimatedMode.css'
+import { openFile } from './animated/openFile'
 import { convertInBackground } from './animated/convertInBackground'
 import { ConvertError } from './animated/convertError'
 import { describeChanges, formatSeconds } from './animated/describeChanges'
 import { formatBytes } from './animated/lineSpec'
 import { makeEndlessCopy } from './animated/apng'
+import CutoutPanel from './CutoutPanel'
+
+const DEFAULT_OPTIONS = { cutout: 'auto', strength: 'normal', spots: [] }
 
 /**
- * 動態貼圖模式：單張 GIF 轉成 LINE 動態貼圖
+ * 動態貼圖模式：單張 GIF 或短影片轉成 LINE 動態貼圖
  * 不需要 API Key，也不會連線，全部在瀏覽器裡完成
  */
 function AnimatedMode() {
   const [file, setFile] = useState(null)
-  const [percent, setPercent] = useState(0)
+  const [source, setSource] = useState(null) // 讀好的檔案，改去背設定時不用重讀
+  const [options, setOptions] = useState(DEFAULT_OPTIONS)
+  const [progress, setProgress] = useState(null) // 正在做什麼、幾 %，沒有在跑時是 null
   const [result, setResult] = useState(null)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const [cutoutNotice, setCutoutNotice] = useState('')
   const [dragging, setDragging] = useState(false)
   const running = useRef(null)
 
@@ -40,29 +47,72 @@ function AnimatedMode() {
     }
   }, [])
 
+  /** 開始一件新工作，上一件還沒做完就取消 */
+  const start = () => {
+    running.current?.abort()
+    running.current = new AbortController()
+    return running.current.signal
+  }
+
+  const runConvert = async (nextSource, nextOptions, signal) => {
+    const report = (percent) => setProgress({ text: '轉檔中', percent })
+    report(0)
+    const converted = await convertInBackground(nextSource, nextOptions, report, signal)
+    setResult({
+      ...converted,
+      options: nextOptions,
+      download: new Blob([converted.file], { type: 'image/png' }),
+      preview: new Blob([makeEndlessCopy(converted.file)], { type: 'image/png' })
+    })
+    setProgress(null)
+    return converted
+  }
+
   const handleFile = async (nextFile) => {
     setNotice('')
     if (!nextFile) return
-    running.current?.abort() // 上一個還沒轉完就換檔案
-    const current = new AbortController()
-    running.current = current
-
+    const signal = start()
     setFile(nextFile)
-    setPercent(0)
+    setSource(null)
+    setOptions(DEFAULT_OPTIONS)
     setResult(null)
     setError('')
+    setCutoutNotice('')
+    setProgress({ text: '讀取檔案', percent: 0 })
 
     try {
-      const converted = await convertInBackground(nextFile, setPercent, current.signal)
-      setResult({
-        ...converted,
-        download: new Blob([converted.file], { type: 'image/png' }),
-        preview: new Blob([makeEndlessCopy(converted.file)], { type: 'image/png' })
-      })
+      const opened = await openFile(nextFile, (percent) => setProgress({ text: '讀取影片', percent }), signal)
+      setSource(opened)
+      await runConvert(opened, DEFAULT_OPTIONS, signal)
     } catch (failure) {
-      if (current.signal.aborted) return
-      setError(failure instanceof ConvertError ? failure.message : `轉檔失敗：${failure.message}`)
+      if (signal.aborted) return
+      setProgress(null)
+      setError(messageOf(failure))
     }
+  }
+
+  /** 改去背設定，用同一個檔案重轉一次 */
+  const changeOptions = async (nextOptions) => {
+    const signal = start()
+    setOptions(nextOptions)
+    setCutoutNotice('')
+    try {
+      return await runConvert(source, nextOptions, signal)
+    } catch (failure) {
+      if (signal.aborted) return null
+      setProgress(null)
+      setOptions(result.options)
+      setCutoutNotice(`改回上一個設定，因為這樣轉不出來：${messageOf(failure)}`)
+      return null
+    }
+  }
+
+  const addSpot = async (spot) => {
+    const { spots } = options
+    const converted = await changeOptions({ ...options, spots: [...spots, spot] })
+    if (!converted || converted.cutout.hits?.at(-1)) return
+    setOptions({ ...options, spots })
+    setCutoutNotice('剛剛點的地方不是背景色，也不是影子，所以沒有去掉東西。')
   }
 
   const handleSelect = (e) => {
@@ -75,9 +125,19 @@ function AnimatedMode() {
     setDragging(false)
     const { files } = e.dataTransfer
     handleFile(files[0])
-    if (files.length === 0) setNotice('沒有收到檔案。如果是從網頁上直接拖過來，請先把 GIF 存到電腦再試一次。')
+    if (files.length === 0) setNotice('沒有收到檔案。如果是從網頁上直接拖過來，請先把檔案存到電腦再試一次。')
     if (files.length > 1) setNotice(`你放了 ${files.length} 個檔案，目前一次只能轉一個，這次只轉「${files[0].name}」。`)
   }
+
+  const handlePreviewClick = (e) => {
+    const { offsetX, offsetY } = e.nativeEvent
+    const { clientWidth, clientHeight } = e.currentTarget
+    const { view } = result
+    addSpot({ x: view.x + (offsetX / clientWidth) * view.width, y: view.y + (offsetY / clientHeight) * view.height })
+  }
+
+  const progressText = progress && `${progress.text}… ${Math.round(progress.percent)}%`
+  const canRemoveSpots = result?.cutout.state === 'removed'
 
   return (
     <div className="app">
@@ -85,9 +145,10 @@ function AnimatedMode() {
         <h1 className="title">LINE 動態貼圖製作</h1>
 
         <div className="step-section">
-          <h2>步驟 1: 選一個 GIF</h2>
+          <h2>步驟 1: 選一個 GIF 或短影片</h2>
           <p className="animated-intro">
-            把會動的 GIF 轉成 LINE 動態貼圖。不需要 API Key，檔案也不會上傳，全部在你的瀏覽器裡完成。
+            把會動的 GIF 或短影片轉成 LINE 動態貼圖。不需要 API Key，檔案也不會上傳，全部在你的瀏覽器裡完成。
+            影片建議 4 秒以內，更長的會加速到 4 秒。
           </p>
           <label
             className={`drop-area${dragging ? ' is-dragging' : ''}`}
@@ -98,9 +159,14 @@ function AnimatedMode() {
             onDragLeave={() => setDragging(false)}
             onDrop={handleDrop}
           >
-            <input type="file" accept="image/gif,.gif" onChange={handleSelect} className="drop-area-input" />
-            <strong>{file ? '換一個 GIF' : '點這裡選擇 GIF'}</strong>
-            <span>或把檔案拖進來，一次一個</span>
+            <input
+              type="file"
+              accept="image/gif,video/*,.gif,.mp4,.mov,.webm"
+              onChange={handleSelect}
+              className="drop-area-input"
+            />
+            <strong>{file ? '換一個檔案' : '點這裡選擇 GIF 或影片'}</strong>
+            <span>或把檔案拖進來，一次一個。支援 GIF、MP4、MOV、WebM</span>
           </label>
           {notice && <p className="animated-warning" role="status">{notice}</p>}
         </div>
@@ -115,25 +181,34 @@ function AnimatedMode() {
                 {error}
               </p>
             )}
-            {!error && !result && <div className="progress">轉檔中… {percent}%</div>}
+            {progress && !result && <div className="progress">{progressText}</div>}
 
             {!error && (
               <div className="animated-compare">
                 <figure>
-                  <figcaption>原始 GIF</figcaption>
-                  <img src={sourceUrl} alt="原始 GIF" className="preview-image" />
+                  <figcaption>原始檔案</figcaption>
+                  {source?.kind === 'video' && (
+                    <video src={sourceUrl} className="preview-image" autoPlay loop muted playsInline aria-label="原始影片" />
+                  )}
+                  {source?.kind === 'gif' && <img src={sourceUrl} alt="原始 GIF" className="preview-image" />}
                   <p className="animated-file-info">
                     {file.name}
                     <br />
-                    {result && `${result.source.width}×${result.source.height}・${result.source.frameCount} 幀・一圈 ${formatSeconds(result.source.ms)}・`}
+                    {result && `${describeSource(result.source)}・`}
                     {formatBytes(file.size)}
                   </p>
                 </figure>
                 {result && (
                   <figure>
-                    <figcaption>轉好的貼圖</figcaption>
-                    <img src={previewUrl} alt="轉好的動態貼圖" className="preview-image" />
+                    <figcaption>{progress ? progressText : '轉好的貼圖'}</figcaption>
+                    <img
+                      src={previewUrl}
+                      alt="轉好的動態貼圖"
+                      className={`preview-image on-chat-color${canRemoveSpots ? ' is-clickable' : ''}${progress ? ' is-updating' : ''}`}
+                      onClick={canRemoveSpots ? handlePreviewClick : undefined}
+                    />
                     <p className="animated-file-info">
+                      {!result.changes.opaque && <>藍色是 LINE 聊天室的底色，不是貼圖的一部分。<br /></>}
                       預覽會一直重播，下載的檔案播 {result.apng.loops} 次就會停。
                     </p>
                   </figure>
@@ -141,7 +216,12 @@ function AnimatedMode() {
               </div>
             )}
 
-            {result && <ConvertResult result={result} fileName={file.name} downloadUrl={downloadUrl} />}
+            {result && (
+              <>
+                <CutoutPanel cutout={result.cutout} options={options} notice={cutoutNotice} onChange={changeOptions} />
+                <ConvertResult result={result} fileName={file.name} downloadUrl={downloadUrl} isUpdating={progress !== null} />
+              </>
+            )}
           </div>
         )}
       </div>
@@ -149,9 +229,10 @@ function AnimatedMode() {
   )
 }
 
-function ConvertResult({ result, fileName, downloadUrl }) {
+function ConvertResult({ result, fileName, downloadUrl, isUpdating }) {
   const notes = describeChanges(result)
   const passed = result.checks.every((check) => check.ok)
+  const { opaque, barelyMoves } = result.changes
 
   return (
     <>
@@ -174,9 +255,14 @@ function ConvertResult({ result, fileName, downloadUrl }) {
         </tbody>
       </table>
 
-      {result.changes.opaque && (
+      {opaque && (
         <p className="animated-warning">
-          這張貼圖幾乎沒有透明的地方，背景應該還在。LINE 要求背景透明，這個版本還不會去背，送審前請改用背景透明的 GIF。
+          這張貼圖幾乎沒有透明的地方，背景應該還在。LINE 要求背景透明，送審前要先去背。
+        </p>
+      )}
+      {barelyMoves && (
+        <p className="animated-warning">
+          畫面幾乎沒有在動。LINE 不收不會動的貼圖，下載前請先看預覽，確認動作夠明顯。
         </p>
       )}
 
@@ -191,8 +277,12 @@ function ConvertResult({ result, fileName, downloadUrl }) {
 
       {passed ? (
         <>
-          <a className="btn btn-download animated-download" href={downloadUrl} download={toPngName(fileName)}>
-            下載貼圖
+          <a
+            className={`btn btn-download animated-download${isUpdating ? ' is-updating' : ''}`}
+            href={isUpdating ? undefined : downloadUrl}
+            download={toPngName(fileName)}
+          >
+            {isUpdating ? '更新中…' : '下載貼圖'}
           </a>
           <p className="form-hint">
             檔名結尾是 .png 沒有錯，LINE 動態貼圖用的就是會動的 PNG（APNG）。電腦內建的看圖程式可能只顯示第一張，用 Chrome 打開就會動。
@@ -200,15 +290,25 @@ function ConvertResult({ result, fileName, downloadUrl }) {
         </>
       ) : (
         <p className="animated-error" role="alert">
-          標 ✗ 的項目不合規，LINE 不會收。請把 GIF 剪短，或換畫面單純一點的 GIF 再轉一次。
+          標 ✗ 的項目不合規，LINE 不會收。請換一個畫面單純一點、細節少一點的檔案再轉一次。
         </p>
       )}
     </>
   )
 }
 
+function describeSource({ kind, width, height, frameCount, ms }) {
+  return kind === 'video'
+    ? `${width}×${height}・長度 ${formatSeconds(ms)}`
+    : `${width}×${height}・${frameCount} 幀・一圈 ${formatSeconds(ms)}`
+}
+
+function messageOf(failure) {
+  return failure instanceof ConvertError ? failure.message : `轉檔失敗：${failure.message}`
+}
+
 function toPngName(name) {
-  return `${name.replace(/\.gif$/i, '')}.png`
+  return `${name.replace(/\.(gif|mp4|m4v|mov|webm|mkv|avi|3gp)$/i, '')}.png`
 }
 
 /** 讓 Blob 可以當圖片或下載網址用，換檔案時自動釋放記憶體 */

@@ -68,10 +68,93 @@
   font-weight: 500;
 }
 
-.animated-compare img {
+.animated-compare img,
+.animated-compare video {
   max-width: 100%;
   max-height: 320px;
   border-radius: 0;
+}
+
+/* LINE 聊天室預設的底色，沒去乾淨的白邊在這上面一看就知道 */
+.animated-compare .on-chat-color {
+  background: #8dabd6;
+}
+
+.animated-compare .is-clickable {
+  cursor: crosshair;
+}
+
+.is-updating {
+  opacity: 0.5;
+  cursor: progress;
+}
+
+.cutout-panel {
+  margin: 24px 0;
+  padding: 14px 20px 18px;
+  border: 1px solid #dee2e6;
+  border-radius: 12px;
+  color: #495057;
+  line-height: 1.7;
+}
+
+.cutout-panel legend {
+  padding: 0 8px;
+  color: #2c3e50;
+  font-weight: 600;
+}
+
+.cutout-panel > p {
+  margin-top: 10px;
+}
+
+.cutout-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.cutout-switch input,
+.cutout-strengths input {
+  width: 18px;
+  height: 18px;
+  accent-color: #4a90e2;
+}
+
+.color-chip {
+  width: 22px;
+  height: 22px;
+  border: 1px solid #adb5bd;
+  border-radius: 6px;
+}
+
+.cutout-strengths {
+  display: grid;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.cutout-strengths label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.cutout-strengths span {
+  color: #6c757d;
+  font-size: 0.9em;
+}
+
+.link-button {
+  margin-left: 6px;
+  border: none;
+  background: none;
+  color: #357abd;
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
 }
 
 .animated-file-info {
