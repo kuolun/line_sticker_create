@@ -4,7 +4,7 @@ import { parseGif, forEachFrame } from '../src/animated/gifDecoder.js'
 import { planTimeline } from '../src/animated/timeline.js'
 import { fitSize, smallestSize } from '../src/animated/resize.js'
 import { reduceColors } from '../src/animated/palette.js'
-import { encodeApng, inspectApng, makeEndlessCopy } from '../src/animated/apng.js'
+import { encodeApng } from '../src/animated/apng.js'
 import { convert } from '../src/animated/convert.js'
 import { ConvertError } from '../src/animated/convertError.js'
 import { describeChanges } from '../src/animated/describeChanges.js'
@@ -208,6 +208,23 @@ test('轉檔：幀數不夠會補，而且補的幀在檔案裡真的算一幀',
   assert.equal(decodeApng(file).frames.length, 5)
 })
 
+test('轉檔：給預覽用的畫面，和檔案裡的一模一樣；減色過的也是', () => {
+  const random = makeRandom(6)
+  const colors = Array.from({ length: 256 }, (_, i) => [i, 255 - i, Math.floor(random() * 256)])
+  const noise = Array.from({ length: 8 }, () => ({ pixels: Array.from({ length: 320 * 270 }, () => Math.floor(random() * 256)) }))
+  for (const [gif, isReduced] of [[movingSquare(3), false], [makeGif(320, 270, colors, noise), true]]) {
+    const { file, frames, changes } = convertGif(gif)
+    assert.equal(changes.colors !== null, isReduced)
+    const saved = decodeApng(file).frames
+    assert.equal(frames.length, saved.length)
+    frames.forEach(({ pixels, delayMs }, i) => {
+      assert.deepEqual(new Uint8Array(pixels.buffer), saved[i].rgba, `第 ${i} 幀`)
+      assert.equal(delayMs, saved[i].delayMs)
+    })
+  }
+  assert.deepEqual(convertGif(movingSquare(3)).frames.map((frame) => frame.picture), [0, 1, 2, 0, 1, 2, 0, 1, 2], '重複播的幀要指向同一個畫面')
+})
+
 test('轉檔：減色還是超過 1MB，就再縮小尺寸', () => {
   const random = makeRandom(3)
   const byte = () => Math.floor(random() * 256)
@@ -260,8 +277,9 @@ const movingRing = (count = 8) => makeGif(300, 200, COLORS, Array.from({ length:
 })))
 
 test('去背：純色背景自動去掉，再裁掉四周的空白', () => {
-  const { file, cutout, checks, changes, view } = convert({ kind: 'gif', bytes: movingRing() })
+  const { file, cutout: { left, ...cutout }, checks, changes, view } = convert({ kind: 'gif', bytes: movingRing() })
   assert.deepEqual(cutout, { state: 'removed', color: [255, 255, 255], isSolid: true, hits: [] })
+  assert.ok(Math.abs(left - (Math.PI * 60 * 60) / (300 * 200)) < 0.005)
   assert.ok(checks.every((check) => check.ok))
   assert.equal(changes.opaque, false)
   assert.ok(changes.trimmed)
@@ -277,14 +295,51 @@ test('去背：純色背景自動去掉，再裁掉四周的空白', () => {
 })
 
 test('去背：點過的地方，每個畫面都一起去掉', () => {
-  const spots = [{ x: 125 / 300, y: 0.5 }, { x: 0.01, y: 0.01 }]
+  const spots = [{ frame: 0, x: 125 / 300, y: 0.5 }, { frame: 3, x: 0.01, y: 0.01 }]
   const { file, cutout, view } = convert({ kind: 'gif', bytes: movingRing() }, { spots })
-  assert.deepEqual(cutout.hits, [true, false])
+  assert.deepEqual(cutout.hits, ['pocket', 'gone'])
   const { width, frames } = decodeApng(file)
   frames.forEach(({ rgba }, i) => {
     const x = Math.round((((120 + i * 2) / 300 - view.x) / view.width) * width)
     assert.equal(rgba[(135 * width + x) * 4 + 3], 0, `第 ${i + 1} 幀`)
   })
+})
+
+test('去背：點一下影子，影子跟著角色移動，每一幀也都去掉', () => {
+  const colors = [[255, 255, 255], [196, 196, 196], [222, 170, 95], [60, 35, 20]]
+  const bytes = makeGif(300, 200, colors, Array.from({ length: 8 }, (_, i) => ({
+    pixels: Array.from({ length: 300 * 200 }, (_, at) => {
+      const x = (at % 300) - 80 - i * 15
+      const y = Math.floor(at / 300)
+      const away = Math.hypot(x, y - 90)
+      if (away < 60) return away > 55 ? 3 : 2
+      return Math.hypot(x / 50, (y - 155) / 20) < 1 ? 1 : 0
+    })
+  })))
+  const greyIn = (result) => result.frames.map(({ pixels }) => pixels.filter((color) => color === 0xffc4c4c4).length)
+  const before = convert({ kind: 'gif', bytes })
+  assert.ok(greyIn(before).every((count) => count > 500), '邊緣清楚的影子先留著')
+
+  const after = convert({ kind: 'gif', bytes }, { spots: [{ frame: 2, x: (80 + 30 + 20) / 300, y: 163 / 200 }] })
+  assert.deepEqual(after.cutout.hits, ['shade'])
+  assert.deepEqual(greyIn(after), Array(8).fill(0))
+  const onBody = convert({ kind: 'gif', bytes }, { spots: [{ frame: 0, x: 80 / 300, y: 0.45 }] })
+  assert.deepEqual(onBody.cutout.hits, ['nothing'])
+})
+
+test('去背：角色太白，去背後只剩眼睛，要提醒使用者，不要叫人換大一點的檔案', () => {
+  const colors = [[255, 255, 255], [251, 251, 251], [222, 170, 95], [20, 20, 20]]
+  const frames = Array.from({ length: 6 }, (_, i) => ({
+    pixels: square(300, 200, 50 + i * 9, 50, 100).map((color, at) => {
+      const isEye = [80, 110].some((left) => Math.abs((at % 300) - left - i * 9) < 6) && Math.abs(Math.floor(at / 300) - 90) < 6
+      return isEye ? 3 : color
+    })
+  }))
+  const result = convert({ kind: 'gif', bytes: makeGif(300, 200, colors, frames) })
+  assert.equal(result.cutout.state, 'removed')
+  assert.equal(result.changes.almostGone, true)
+  assert.doesNotMatch(describeChanges(result).join(''), /放大/)
+  assert.equal(convert({ kind: 'gif', bytes: movingRing() }).changes.almostGone, false)
 })
 
 test('去背：本來就透明、背景複雜、關掉去背，都維持原樣並說明原因', () => {
@@ -303,7 +358,7 @@ test('去背：本來就透明、背景複雜、關掉去背，都維持原樣�
 })
 
 test('去背：整個角色都會被去掉時就不去，也不會當掉', () => {
-  const nearlyWhite = [[255, 255, 255], [245, 245, 245]]
+  const nearlyWhite = [[255, 255, 255], [250, 250, 250]]
   const frames = Array.from({ length: 6 }, (_, i) => ({ pixels: square(300, 200, 40 + i * 9, 50, 60) }))
   const { cutout, checks } = convert({ kind: 'gif', bytes: makeGif(300, 200, nearlyWhite, frames) })
   assert.equal(cutout.state, 'erased')
@@ -398,8 +453,4 @@ test('APNG 編碼：半透明、變透明、重複的幀，讀回來都要一模
   const apng = decodeApng(file)
   assert.equal(apng.frames.length, 12)
   frames.forEach((frame, i) => assert.deepEqual(apng.frames[i].rgba, new Uint8Array(frame.buffer), `第 ${i} 幀`))
-
-  const preview = makeEndlessCopy(file)
-  assert.equal(inspectApng(preview).loops, 0)
-  assert.equal(inspectApng(file).loops, 1, '預覽用的版本不能動到要下載的檔案')
 })

@@ -70,6 +70,12 @@ export function reduceColors(frames, maxColors) {
   return { palette, frames: indexed }
 }
 
+/** 把色盤編號換回顏色 */
+export function toColors({ palette, frames }) {
+  const colors = new Uint32Array(palette.buffer)
+  return frames.map((indices) => Uint32Array.from(indices, (index) => colors[index]))
+}
+
 /** 不透明：紅綠藍各取 6 位元 */
 function solidBin(color) {
   return ((color & 0xfc) << 10) | ((color & 0xfc00) >>> 4) | ((color & 0xfc0000) >>> 18)

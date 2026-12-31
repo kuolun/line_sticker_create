@@ -7,13 +7,15 @@ const STRENGTHS = [
 ]
 
 const CHANGE_BACKGROUND = '請 AI 重新生成時可以加一句「純白色背景」，角色本身很白的話，改成「純綠色背景」。'
+const FILM_AGAIN = '如果是自己拍的，請在單一顏色的牆壁或紙張前面重拍一次。如果是 AI 做的，'
 
 /**
  * 去背的開關、力道、復原
  * @param {object} cutout - convert() 說這次去背的結果
+ * @param {boolean} isVideo
  * @param {object} options - 使用者目前的設定
  */
-function CutoutPanel({ cutout, options, notice, onChange }) {
+function CutoutPanel({ cutout, isVideo, options, notice, onChange }) {
   const { state, color, isSolid } = cutout
   const isOn = options.cutout === 'on' || (options.cutout === 'auto' && (state === 'removed' || state === 'erased'))
 
@@ -33,7 +35,7 @@ function CutoutPanel({ cutout, options, notice, onChange }) {
       </label>
 
       {state === 'complex' && (
-        <p>背景不是單一顏色，所以沒有去背。複雜背景目前還去不掉。{CHANGE_BACKGROUND}</p>
+        <p>背景不是單一顏色，所以沒有去背。複雜背景目前還去不掉。{isVideo && FILM_AGAIN}{CHANGE_BACKGROUND}</p>
       )}
       {state === 'transparent' && <p>背景本來就是透明的，不用去背。</p>}
       {state === 'erased' && (
@@ -60,10 +62,10 @@ function CutoutPanel({ cutout, options, notice, onChange }) {
 
       {state === 'removed' && (
         <p>
-          還有沒去乾淨的地方，例如手臂和身體中間的空隙、腳下的影子，直接點上面那張貼圖的那個位置，就會去掉。
+          還有沒去乾淨的地方，例如手臂和身體中間的空隙、腳下的影子，在上面的貼圖直接點那裡。文字裡有很多小空隙時，按住拖一個框，一次去掉。每一幀都會一起改。
           {options.spots.length > 0 && (
             <button type="button" className="link-button" onClick={() => onChange({ ...options, spots: options.spots.slice(0, -1) })}>
-              復原上一次點的
+              復原上一步
             </button>
           )}
         </p>

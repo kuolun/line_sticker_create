@@ -2,32 +2,41 @@
  * 純色背景去背
  *
  * 只去掉「連到畫面外面」的背景色。角色身上一樣顏色的地方（白肚子、額頭的白紋、眼睛的亮點）
- * 和外面隔著外框，不會動到。代價是角色中間圍起來的空隙、太深的影子也會留著，使用者可以自己點掉
+ * 和外面隔著外框，不會動到。圍起來的空隙要不要去掉，由 pockets.js 看過每一幀再決定
  */
 import { createBackgroundTracer } from './background.js'
+import { colorDistance } from './color.js'
+import { OUTSIDE, FIRST_POCKET } from './pockets.js'
 
-const TOLERANCE = { weak: 8, normal: 18, strong: 36 } // 去背力道：和背景色差多少以內算背景。weak 連淡影子都不碰
+// 去背力道：和背景色差多少以內算背景。weak 連淡影子都不碰
+const TOLERANCE = { weak: 8, normal: 18, strong: 36 }
+const CLOSE_TOLERANCE = { weak: 4, normal: 8, strong: 18 } // 角色和背景的顏色很接近時要分得更細，米白色的角色才不會不見
 const VIVID = 100 // 背景夠鮮豔（例如綠幕）時，角色身上不會剛好有同樣的顏色，中間的空隙也直接去掉
 const CLEAREST = 0.96 // 角色色佔這個比例以上，就當成沒有混到背景
 const DARKEST_SHADE = 0.3 // 使用者點的影子，最暗可以到背景色的幾成
 const SHADE_TINT = 28 // 影子的顏色最多可以比背景偏多少
+const SHADE_STEP = 32 // 影子裡相鄰的兩個像素，最多差這麼多
+const PALE = 48 // 和背景差這麼多以內的小碎片，是沒去乾淨的影子，不是圖案
+const MAX_POCKETS = 300 // 雜訊很多的影片，零碎的空隙會多到算不完，只看最大的這些
 
 /**
  * @param {number[]} color - 背景色
  * @param {object} [options]
  * @param {'weak'|'normal'|'strong'} [options.strength]
- * @param {Array<{x: number, y: number}>} [options.spots] - 使用者點過的位置（像素），那裡的背景色或影子也要去掉
- * @returns {(canvas: Uint32Array) => {pixels: Uint32Array, hits: boolean[]}}
- *   pixels 是去好背的新畫面，原本的不會改。hits 是每個點有沒有去掉東西
+ * @param {boolean} [options.isClose] - 角色和背景的顏色很接近，見 BackgroundFinder
+ * @returns {{scan: Function, cut: Function}} 先用 scan 看過每一幀，決定要去掉哪些空隙，再用 cut 去背
  */
-export function createCutter(width, height, color, { strength = 'normal', spots = [] } = {}) {
+export function createCutter(width, height, color, { strength = 'normal', isClose = false } = {}) {
   const scale = Math.min(width, height)
-  const tolerance = TOLERANCE[strength]
+  const tolerance = (isClose ? CLOSE_TOLERANCE : TOLERANCE)[strength]
   const isVivid = Math.max(...color) - Math.min(...color) > VIVID
+  const backgroundPixel = (0xff000000 | (Math.round(color[2]) << 16) | (Math.round(color[1]) << 8) | Math.round(color[0])) >>> 0
   const gap = Math.round(scale / 300) // 外框的缺口在 2 × gap 個像素以內，就不算連到外面，背景不會漏進角色裡
   const softness = Math.max(2, Math.round(scale / 200)) // 邊緣最多往內修幾個像素
   const speck = Math.ceil((width * height) / 72900) // 縮成貼圖後不到一個像素大的碎點
-  const traceBackground = createBackgroundTracer(width, height, color, strength !== 'weak')
+  const crumb = Math.ceil((width * height) / 1000)
+  const shadeRest = Math.ceil((width * height) / 150) // 自動去掉的影子最多這麼大，更大的可能是灰色的鞋子
+  const traceBackground = createBackgroundTracer(width, height, color, { followLight: strength !== 'weak', isClose })
 
   // 下面的陣列四周都多一圈代表「畫面外」，找相鄰像素時就不用一直檢查有沒有超出去
   const stride = width + 2
@@ -42,17 +51,79 @@ export function createCutter(width, height, color, { strength = 'normal', spots 
   const owner = new Int32Array(size) // 屬於第幾塊背景色
   const gone = new Uint8Array(size) // 1 = 要去掉
   const queue = new Uint32Array(size)
-  const OUTSIDE = 1 // 畫面外固定是第 1 塊
+  const BEYOND = 1 // 畫面外固定是第 1 塊
 
-  return (canvas) => {
+  return { scan, cut }
+
+  /**
+   * 看一幀裡哪裡是外面的背景、哪裡是圍起來的空隙
+   * @returns {{width, height, labels: Uint16Array, depths: Uint8Array, pockets: object[], center: {x, y}, visible: number}}
+   *   labels 是每個像素屬於誰（見 pockets.js），depths 是背景色的像素離角色幾格，
+   *   center 是角色的重心，visible 是還沒去掉的像素有幾個
+   */
+  function scan(canvas) {
     load(canvas)
     measureDepth()
-    const { regions, found } = findRegions()
+    const regions = findRegions()
+    const labels = new Uint16Array(width * height)
+    const depths = new Uint8Array(width * height)
+    const center = { x: 0, y: 0 }
+    let visible = 0
+
+    for (const region of regions) Object.assign(region, { area: 0, x: 0, y: 0, left: width, right: 0, top: height, bottom: 0, depth: 0 })
+    const eachPixel = (visit) => {
+      for (let y = 0, at = 0; y < height; y++) {
+        for (let x = 0, i = (y + 1) * stride + 1; x < width; x++, i++, at++) visit(regions[owner[i]], x, y, at, i)
+      }
+    }
+    eachPixel((region, x, y, at, i) => {
+      depths[at] = Math.min(255, depth[i])
+      if (region.removed) return
+      visible++
+      center.x += x
+      center.y += y
+      if (owner[i] === 0) return
+      region.area++
+      region.x += x
+      region.y += y
+      region.left = Math.min(region.left, x)
+      region.right = Math.max(region.right, x)
+      region.top = Math.min(region.top, y)
+      region.bottom = Math.max(region.bottom, y)
+      region.depth = Math.max(region.depth, depths[at])
+    })
+
+    const pockets = regions
+      .map((region, id) => ({ ...region, region: id, x: region.x / region.area, y: region.y / region.area }))
+      .filter((pocket) => pocket.area > speck)
+      .sort((a, b) => b.area - a.area)
+      .slice(0, MAX_POCKETS)
+    pockets.forEach((pocket, i) => {
+      pocket.label = regions[pocket.region].label = i + FIRST_POCKET
+    })
+    eachPixel((region, x, y, at) => {
+      labels[at] = region.removed ? OUTSIDE : region.label || 0
+    })
+    return { width, height, labels, depths, pockets, center: { x: center.x / visible, y: center.y / visible }, visible }
+  }
+
+  /**
+   * 去背
+   * @param {Set<number>} [chosen] - 要一起去掉的空隙（pocket.region）
+   * @param {Array<{x: number, y: number, maxArea?: number}>} [shades] - 使用者點過的影子
+   * @returns {{pixels: Uint32Array, shadeAreas: number[]}}
+   *   pixels 是去好背的新畫面，原本的不會改。shadeAreas 是每個影子去掉了幾個像素
+   */
+  function cut(canvas, chosen, shades = []) {
+    load(canvas)
+    measureDepth()
+    const regions = findRegions(chosen)
     for (let i = 0; i < size; i++) gone[i] = regions[owner[i]].removed ? 1 : 0
-    const hits = spots.map((spot, k) => found[k] || removeShade(spot))
-    removeSpecks()
+    if (strength !== 'weak') removeRestOfShade()
+    const shadeAreas = shades.map(removeShade)
+    removeScraps()
     soften()
-    return { pixels: unload(), hits }
+    return { pixels: unload(), shadeAreas }
   }
 
   function load(canvas) {
@@ -63,11 +134,7 @@ export function createCutter(width, height, color, { strength = 'normal', spots 
         const behind = background[from]
         front[i] = pixel
         back[i] = behind
-        far[i] = pixel >>> 24 === 0 ? 0 : Math.max(
-          Math.abs((pixel & 255) - (behind & 255)),
-          Math.abs(((pixel >>> 8) & 255) - ((behind >>> 8) & 255)),
-          Math.abs(((pixel >>> 16) & 255) - ((behind >>> 16) & 255))
-        )
+        far[i] = pixel >>> 24 === 0 ? 0 : colorDistance(pixel, behind)
       }
     }
   }
@@ -99,12 +166,12 @@ export function createCutter(width, height, color, { strength = 'normal', spots 
     }
   }
 
-  /** 把背景色的地方分成一塊一塊，並決定每一塊要不要去掉 */
-  function findRegions() {
+  /** 把背景色的地方分成一塊一塊，並決定每一塊要不要去掉。每次分出來的編號都一樣 */
+  function findRegions(chosen = new Set()) {
     const regions = [{ removed: false }, { removed: true }] // 第 0 塊是角色，第 1 塊是畫面外
     owner.fill(0)
-    for (let i = 0; i < stride; i++) owner[i] = OUTSIDE
-    for (let i = 0; i < size; i += stride) owner[i] = owner[i + stride - 1] = OUTSIDE
+    for (let i = 0; i < stride; i++) owner[i] = BEYOND
+    for (let i = 0; i < size; i += stride) owner[i] = owner[i + stride - 1] = BEYOND
     // 畫面下方不算外面：半身的角色，白衣服常常被畫面下緣切到
     for (let i = size - stride; i < size; i++) owner[i] = 0
     for (let i = size - stride; i < size; i++) depth[i] = 0
@@ -113,13 +180,12 @@ export function createCutter(width, height, color, { strength = 'normal', spots 
     for (let i = 0; i < size; i++) {
       if (owner[i] !== 0 || depth[i] <= gap) continue
       const region = collect(i, gap, regions)
-      region.removed = isVivid || region.meetsRemoved
+      region.removed = isVivid || region.meetsRemoved || chosen.has(owner[i])
     }
-    const found = spots.map((spot) => removeAt(spot, regions))
 
     // 2. 往旁邊窄的地方長回 gap 格
     let edge = []
-    for (let i = 0; i < size; i++) if (depth[i] === gap + 1 && owner[i] !== OUTSIDE) edge.push(i)
+    for (let i = 0; i < size; i++) if (depth[i] === gap + 1 && owner[i] !== BEYOND) edge.push(i)
     for (let round = 0; round < gap; round++) {
       const next = []
       for (const from of edge) {
@@ -137,9 +203,9 @@ export function createCutter(width, height, color, { strength = 'normal', spots 
     for (let i = 0; i < size; i++) {
       if (owner[i] !== 0 || depth[i] === 0) continue
       const region = collect(i, 0, regions)
-      region.removed = isVivid || (region.meetsRemoved && !region.meetsKept)
+      region.removed = isVivid || (region.meetsRemoved && !region.meetsKept) || chosen.has(owner[i])
     }
-    return { regions, found: spots.map((spot, k) => found[k] || removeAt(spot, regions)) }
+    return regions
   }
 
   /** 從 start 開始，把深度超過 minDepth、連在一起的像素收成一塊 */
@@ -166,58 +232,95 @@ export function createCutter(width, height, color, { strength = 'normal', spots 
     return region
   }
 
-  /** 去掉使用者點的那一塊背景色。點得不夠準也沒關係，附近最近的一塊就算 */
-  function removeAt(spot, regions) {
-    const at = findNear(spot, (i) => owner[i] !== 0 && !regions[owner[i]].removed)
-    if (at < 0) return false
-    regions[owner[at]].removed = true
-    return true
+  /** 同一個像素只算一次 */
+  function remember(test) {
+    const answers = new Uint8Array(size) // 1 = 是，2 = 不是
+    return (i) => {
+      if (answers[i] === 0) answers[i] = test(i) ? 1 : 2
+      return answers[i] === 1
+    }
   }
 
-  /** 點的地方不是背景色，但看起來是影子（背景色變暗，顏色只偏一點），就把那片影子去掉 */
-  function removeShade(spot) {
-    const shadeAt = (i) => {
-      if (gone[i] || owner[i] !== 0 || front[i] >>> 24 === 0) return null
-      const pixel = [0, 8, 16].map((shift) => (front[i] >>> shift) & 255)
-      const light = dot(pixel, color) / dot(color, color)
-      const tint = pixel.map((value, c) => value - color[c] * light)
-      return light >= DARKEST_SHADE && light < 1 && Math.max(...tint.map(Math.abs)) <= SHADE_TINT ? pixel : null
-    }
-    const start = findNear(spot, (i) => shadeAt(i) !== null)
-    if (start < 0) return false
+  /** 像影子的顏色：背景色變暗，紅綠藍的比例只偏一點 */
+  function isShade(i) {
+    if (gone[i] || owner[i] !== 0 || front[i] >>> 24 === 0) return false
+    const pixel = split(front[i])
+    const light = dot(pixel, color) / dot(color, color)
+    return light >= DARKEST_SHADE && light < 1 && pixel.every((value, c) => Math.abs(value - color[c] * light) <= SHADE_TINT)
+  }
+
+  /**
+   * 去掉使用者點的那片影子
+   * @returns {number} 去掉了幾個像素。超過 maxArea 就不是同一片影子，不去掉
+   */
+  function removeShade({ maxArea = Infinity, ...spot }) {
+    const start = findNear(spot, isShade)
+    if (start < 0) return 0
 
     // 同一片影子只有深淺不同，顏色都落在「背景色到點的那個顏色」這條線上
-    const toShade = shadeAt(start).map((value, c) => value - color[c])
-    const isSame = (i) => {
-      const pixel = shadeAt(i)
-      if (!pixel) return false
-      const away = pixel.map((value, c) => value - color[c])
-      const depth = dot(away, toShade) / dot(toShade, toShade)
-      return away.every((value, c) => Math.abs(value - toShade[c] * depth) <= tolerance)
-    }
-    // 黑色外框的邊緣也是灰的，但只有一兩個像素寬。四周都是影子或背景的像素才往外走，就不會沿著外框一路去掉
-    const checked = owner.map((id) => (id === 0 ? 0 : 2)) // 1 = 同一片影子，2 = 不是
-    const isShade = (i) => {
-      if (checked[i] === 0) checked[i] = isSame(i) ? 1 : 2
-      return checked[i] === 1
-    }
-    const isInside = (i) => around.every((offset) => gone[i + offset] || isShade(i + offset))
-    const first = findNear(spot, (i) => isShade(i) && isInside(i))
-    if (first < 0) return false
+    const toShade = split(front[start]).map((value, c) => value - color[c])
+    const isSame = remember((i) => {
+      if (!isShade(i)) return false
+      const away = split(front[i]).map((value, c) => value - color[c])
+      const part = dot(away, toShade) / dot(toShade, toShade)
+      return away.every((value, c) => Math.abs(value - toShade[c] * part) <= TOLERANCE.normal)
+    })
+    const taken = growShade(findNear(spot, (i) => isSame(i) && isSurrounded(i, isSame)), isSame, maxArea)
+    for (const at of taken) gone[at] = 1
+    return taken.length
+  }
 
-    const taken = [first]
-    const seen = new Set(taken)
+  /** 影子太深或夾在兩腳中間，去背景時會走不進去，留下一小塊。已經去掉的影子旁邊如果還有，就接著去掉 */
+  function removeRestOfShade() {
+    const isSame = remember(isShade)
+    const seen = new Uint32Array(size)
+    const isNextToShade = (i) => sides.some((offset) => {
+      const near = i + offset
+      return gone[near] && front[near] >>> 24 !== 0 && dot(split(back[near]), color) < dot(color, color) * 0.95 &&
+        colorDistance(front[near], front[i]) <= SHADE_STEP
+    })
+    for (let i = stride; i < size - stride; i++) {
+      if (gone[i] || seen[i] || !isNextToShade(i) || !isSame(i) || !isSurrounded(i, isSame)) continue
+      const taken = growShade(i, isSame, shadeRest, seen)
+      if (isCompact(taken)) for (const at of taken) gone[at] = 1
+    }
+  }
+
+  /**
+   * 從 start 往旁邊長，收集同一片影子。超過 maxArea 個像素就不是影子，回傳空的
+   * @param {Uint32Array} [seen] - 之前試過的地方。碰到就是同一片，不用再試
+   */
+  function growShade(start, isSame, maxArea, seen = new Uint32Array(size)) {
+    if (start < 0) return []
+    const taken = [start]
+    const mark = start
+    seen[start] = mark
     for (const from of taken) {
-      if (!isInside(from)) continue
+      if (taken.length > maxArea) return []
+      if (!isSurrounded(from, isSame)) continue
       for (const offset of around) {
         const at = from + offset
-        if (seen.has(at) || !isShade(at)) continue
-        seen.add(at)
+        if (seen[at] === mark || !isSame(at)) continue
+        if (seen[at] !== 0) return []
+        seen[at] = mark
         taken.push(at)
       }
     }
-    for (const at of taken) gone[at] = 1
-    return true
+    return taken
+  }
+
+  /** 深色外框的邊緣也是灰的，但只有一兩個像素寬。四周都是影子或背景的才往外走，就不會沿著外框一路去掉 */
+  function isSurrounded(i, isSame) {
+    return around.every((offset) => gone[i + offset] || isSame(i + offset))
+  }
+
+  /** 是一團而不是細細長長的一圈。淺灰色的外框也像影子，不能去掉 */
+  function isCompact(pixels) {
+    if (pixels.length === 0) return false
+    const xs = pixels.map((i) => i % stride)
+    const ys = pixels.map((i) => Math.floor(i / stride))
+    const range = (values) => values.reduce((most, value) => Math.max(most, value), -Infinity) - values.reduce((least, value) => Math.min(least, value), Infinity) + 1
+    return pixels.length > range(xs) * range(ys) * 0.35
   }
 
   /** 離 spot 最近、符合條件的像素。附近找不到就回傳 -1 */
@@ -237,17 +340,20 @@ export function createCutter(width, height, color, { strength = 'normal', spots 
     return nearest
   }
 
-  /** 背景上零星的雜點也去掉，不然裁掉四周空白時會被它們撐大 */
-  function removeSpecks() {
+  /** 背景上零星的雜點、沒去乾淨的影子碎片也去掉。留著會飄在角色旁邊，裁掉四周空白時也會被它們撐大 */
+  function removeScraps() {
     const seen = owner // 分塊用完了，借來記錄看過的像素
     seen.fill(0)
+    seen.fill(1, size - stride) // 畫面下緣外面那一圈不用看
     for (let y = 1; y <= height; y++) {
       for (let i = y * stride + 1; i <= y * stride + width; i++) {
-        if (gone[i] || seen[i] || !(gone[i - 1] || gone[i - stride])) continue
+        if (gone[i] || seen[i]) continue
         let count = 1
+        let vivid = 0
         queue[0] = i
         seen[i] = 1
-        for (let head = 0; head < count && count <= speck; head++) {
+        for (let head = 0; head < count; head++) {
+          if (Math.min(far[queue[head]], colorDistance(front[queue[head]], backgroundPixel)) > PALE) vivid++
           for (const offset of around) {
             const at = queue[head] + offset
             if (gone[at] || seen[at]) continue
@@ -255,7 +361,9 @@ export function createCutter(width, height, color, { strength = 'normal', spots 
             queue[count++] = at
           }
         }
-        if (count <= speck) for (let k = 0; k < count; k++) gone[queue[k]] = 1
+        if (count <= speck || (count <= crumb && vivid < count * 0.2)) {
+          for (let k = 0; k < count; k++) gone[queue[k]] = 1
+        }
       }
     }
   }
@@ -295,7 +403,7 @@ export function createCutter(width, height, color, { strength = 'normal', spots 
     let here = start
     for (let step = 0; step < softness; step++) {
       let best = here
-      let farthest = far[here] + 6
+      let farthest = Math.max(far[here] + 6, far[here] * 1.1) // 銳利化過的圖，外框裡會有一圈特別深，差不多深的不用再找
       for (const offset of nearby) {
         const at = here + offset
         if (gone[at] || !(far[at] > farthest)) continue
@@ -331,6 +439,10 @@ export function createCutter(width, height, color, { strength = 'normal', spots 
     }
     return ((Math.round(alpha * 255) << 24) | (front[pure] & 0xffffff)) >>> 0
   }
+}
+
+function split(pixel) {
+  return [pixel & 255, (pixel >>> 8) & 255, (pixel >>> 16) & 255]
 }
 
 function dot(a, b) {

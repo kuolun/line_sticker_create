@@ -5,8 +5,8 @@ import { convertInBackground } from './animated/convertInBackground'
 import { ConvertError } from './animated/convertError'
 import { describeChanges, formatSeconds } from './animated/describeChanges'
 import { formatBytes } from './animated/lineSpec'
-import { makeEndlessCopy } from './animated/apng'
 import CutoutPanel from './CutoutPanel'
+import StickerPlayer from './StickerPlayer'
 
 const DEFAULT_OPTIONS = { cutout: 'auto', strength: 'normal', spots: [] }
 
@@ -28,7 +28,6 @@ function AnimatedMode() {
 
   const sourceUrl = useObjectUrl(file)
   const downloadUrl = useObjectUrl(result?.download)
-  const previewUrl = useObjectUrl(result?.preview)
 
   useEffect(() => () => running.current?.abort(), [])
   useEffect(() => {
@@ -61,8 +60,7 @@ function AnimatedMode() {
     setResult({
       ...converted,
       options: nextOptions,
-      download: new Blob([converted.file], { type: 'image/png' }),
-      preview: new Blob([makeEndlessCopy(converted.file)], { type: 'image/png' })
+      download: new Blob([converted.file], { type: 'image/png' })
     })
     setProgress(null)
     return converted
@@ -107,12 +105,25 @@ function AnimatedMode() {
     }
   }
 
-  const addSpot = async (spot) => {
-    const { spots } = options
-    const converted = await changeOptions({ ...options, spots: [...spots, spot] })
-    if (!converted || converted.cutout.hits?.at(-1)) return
-    setOptions({ ...options, spots })
-    setCutoutNotice('剛剛點的地方不是背景色，也不是影子，所以沒有去掉東西。')
+  /** 使用者在預覽圖上點或框了一個位置 */
+  const addSpot = async ({ frame, x, y, width, height }) => {
+    const { view } = result // 預覽圖是原圖的哪一塊
+    const spot = {
+      frame,
+      x: view.x + x * view.width,
+      y: view.y + y * view.height,
+      width: width * view.width,
+      height: height * view.height
+    }
+    const converted = await changeOptions({ ...options, spots: [...options.spots, spot] })
+    const hit = converted?.cutout.hits?.at(-1)
+    if (hit !== 'gone' && hit !== 'nothing') return
+    setOptions(options) // 沒有去掉東西的不用記，按復原才會退到真正有用的那一步
+    if (hit === 'nothing') {
+      setCutoutNotice(width > 0
+        ? '剛剛框的範圍裡沒有完整的空隙，所以沒有去掉東西。要框住空隙的一大半才算。'
+        : '剛剛點的地方不是背景色，也不是影子，所以沒有去掉東西。')
+    }
   }
 
   const handleSelect = (e) => {
@@ -129,15 +140,7 @@ function AnimatedMode() {
     if (files.length > 1) setNotice(`你放了 ${files.length} 個檔案，目前一次只能轉一個，這次只轉「${files[0].name}」。`)
   }
 
-  const handlePreviewClick = (e) => {
-    const { offsetX, offsetY } = e.nativeEvent
-    const { clientWidth, clientHeight } = e.currentTarget
-    const { view } = result
-    addSpot({ x: view.x + (offsetX / clientWidth) * view.width, y: view.y + (offsetY / clientHeight) * view.height })
-  }
-
   const progressText = progress && `${progress.text}… ${Math.round(progress.percent)}%`
-  const canRemoveSpots = result?.cutout.state === 'removed'
 
   return (
     <div className="app">
@@ -202,11 +205,12 @@ function AnimatedMode() {
                 {result && (
                   <figure>
                     <figcaption>{progress ? progressText : '轉好的貼圖'}</figcaption>
-                    <img
-                      src={previewUrl}
-                      alt="轉好的動態貼圖"
-                      className={`preview-image on-chat-color${canRemoveSpots ? ' is-clickable' : ''}${progress ? ' is-updating' : ''}`}
-                      onClick={canRemoveSpots ? handlePreviewClick : undefined}
+                    <StickerPlayer
+                      frames={result.frames}
+                      width={result.apng.width}
+                      height={result.apng.height}
+                      isUpdating={progress !== null}
+                      onPick={result.cutout.state === 'removed' ? addSpot : undefined}
                     />
                     <p className="animated-file-info">
                       {!result.changes.opaque && <>藍色是 LINE 聊天室的底色，不是貼圖的一部分。<br /></>}
@@ -219,7 +223,13 @@ function AnimatedMode() {
 
             {result && (
               <>
-                <CutoutPanel cutout={result.cutout} options={options} notice={cutoutNotice} onChange={changeOptions} />
+                <CutoutPanel
+                  cutout={result.cutout}
+                  isVideo={result.source.kind === 'video'}
+                  options={options}
+                  notice={cutoutNotice}
+                  onChange={changeOptions}
+                />
                 <ConvertResult result={result} fileName={file.name} downloadUrl={downloadUrl} isUpdating={progress !== null} />
               </>
             )}
@@ -233,7 +243,8 @@ function AnimatedMode() {
 function ConvertResult({ result, fileName, downloadUrl, isUpdating }) {
   const notes = describeChanges(result)
   const passed = result.checks.every((check) => check.ok)
-  const { opaque, barelyMoves } = result.changes
+  const { opaque, barelyMoves, almostGone } = result.changes
+  const isRemoved = result.cutout.state === 'removed'
 
   return (
     <>
@@ -256,9 +267,16 @@ function ConvertResult({ result, fileName, downloadUrl, isUpdating }) {
         </tbody>
       </table>
 
+      {almostGone && (
+        <p className="animated-warning">
+          去背後只剩下一點點圖案。請看預覽，如果連角色也不見了，去背力道改選「弱」。還是不行的話，請 AI 重新生成時加一句「純綠色背景」。
+        </p>
+      )}
       {opaque && (
         <p className="animated-warning">
-          這張貼圖幾乎沒有透明的地方，背景應該還在。LINE 要求背景透明，送審前要先去背。
+          {isRemoved
+            ? '去掉外圍的背景後，剩下的圖案填滿整個長方形。如果裡面還有背景，例如有白邊的照片，LINE 可能會退件，因為規定背景要透明。'
+            : '這張貼圖幾乎沒有透明的地方，背景應該還在。LINE 要求背景透明，送審前要先去背。'}
         </p>
       )}
       {barelyMoves && (

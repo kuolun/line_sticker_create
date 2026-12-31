@@ -80,8 +80,77 @@
   background: #8dabd6;
 }
 
-.animated-compare .is-clickable {
+.sticker-player {
+  width: 320px;
+  max-width: 100%;
+}
+
+.sticker-screen {
+  position: relative;
+  width: fit-content;
+  max-width: 100%;
+  margin: 0 auto;
+  user-select: none;
+}
+
+.sticker-screen canvas {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+
+.sticker-screen.is-pickable {
   cursor: crosshair;
+}
+
+/* 停住以後手指是用來框範圍，不是捲動網頁 */
+.sticker-screen.is-pickable.is-stopped {
+  touch-action: none;
+}
+
+.sticker-box {
+  position: absolute;
+  border: 2px dashed #ffffff;
+  outline: 1px solid #2c3e50;
+  pointer-events: none;
+}
+
+.sticker-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+  color: #6c757d;
+  font-size: 0.9em;
+}
+
+.sticker-controls button {
+  flex: none;
+  padding: 6px 14px;
+  border: 1px solid #ced4da;
+  border-radius: 8px;
+  background: #ffffff;
+  color: #357abd;
+  font: inherit;
+  cursor: pointer;
+}
+
+.sticker-controls input {
+  flex: 1;
+  min-width: 0;
+  accent-color: #357abd;
+}
+
+.sticker-controls span {
+  flex: none;
+  min-width: 3.6em;
+  text-align: right;
+}
+
+.sticker-hint {
+  margin-top: 6px;
+  color: #357abd;
+  font-size: 0.9em;
 }
 
 .is-updating {

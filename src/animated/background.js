@@ -4,8 +4,11 @@
  * 做法是把畫面切成小方格，從最外圈往內走。同一個顏色、亮度慢慢變化的都算背景，
  * 所以白牆的光影、角色腳下的淡影子也算。顏色突然改變的地方（角色的邊緣）就停下來
  */
+import { colorDistance } from './color.js'
+
 const SEED_RANGE = 16 // 最外圈的方格和背景色差這麼多以內，就從那裡開始往內走
 const STEP_RANGE = 12 // 和旁邊每一格都差這麼多以內，才走得過去
+const CLOSE_RANGE = 5 // 角色和背景的顏色很接近時，差這麼多以上就當作是角色
 const TINT_RANGE = 10 // 扣掉明暗變化之後，顏色最多可以差多少
 const SHADE_STEP = 24 // 影子越靠近角色變得越快。已經在影子裡、顏色又完全沒偏時，放寬到這麼多
 const SHADE_TINT = 4
@@ -15,6 +18,8 @@ const MIN_PAINT = 0.03 // 同樣深的灰平平一片，占畫面這麼多以上
 const MIN_SHARE = 0.7 // 上、左、右三邊有七成走得到，才算純色背景
 const EXACT_RANGE = 3
 const MIN_EXACT_SHARE = 0.45 // 顏色幾乎分毫不差時不用到七成，因為大頭特寫會擋住很多邊緣
+const MAX_CLOSE = 18 // 和背景差這麼多以內，一般會當成背景去掉
+const MIN_CLOSE_SHARE = 0.01 // 其中有一個顏色占了畫面 1% 以上，就不是雜訊或影子，是角色的一部分
 
 /** 看過幾個畫面後，判斷背景是不是單一顏色 */
 export class BackgroundFinder {
@@ -31,12 +36,18 @@ export class BackgroundFinder {
     walk(grid, color)
     const reached = grid.sides.filter((at) => grid.known[at])
     const exact = reached.filter((at) => difference(grid.color, at, color) <= EXACT_RANGE)
-    this.found.push({ color, share: reached.length / grid.sides.length, exact: exact.length / grid.sides.length })
+    this.found.push({
+      color,
+      share: reached.length / grid.sides.length,
+      exact: exact.length / grid.sides.length,
+      close: measureClose(grid, canvas, color)
+    })
   }
 
   /**
-   * @returns {{color: number[], isSolid: boolean}|null} 整張都透明時回傳 null
-   *   isSolid 是 false 時，color 只是畫面邊緣最常出現的顏色，去背效果不會好
+   * @returns {{color: number[], isSolid: boolean, isClose: boolean}|null} 整張都透明時回傳 null
+   *   isSolid 是 false 時，color 只是畫面邊緣最常出現的顏色，去背效果不會好。
+   *   isClose 是角色有一大片顏色和背景只差一點點，例如米白色的角色、淺灰背景上的白邊貼紙
    */
   find() {
     const { found } = this
@@ -44,7 +55,11 @@ export class BackgroundFinder {
     const average = (key) => found.reduce((sum, frame) => sum + frame[key], 0) / found.length
     // 每個畫面看到的背景色取中間值，少數被角色擋住邊緣的畫面不會影響結果
     const color = [0, 1, 2].map((c) => found.map((frame) => frame.color[c]).sort((a, b) => a - b)[found.length >> 1])
-    return { color, isSolid: average('share') >= MIN_SHARE || average('exact') >= MIN_EXACT_SHARE }
+    return {
+      color,
+      isSolid: average('share') >= MIN_SHARE || average('exact') >= MIN_EXACT_SHARE,
+      isClose: average('close') >= MIN_CLOSE_SHARE
+    }
   }
 }
 
@@ -52,15 +67,17 @@ export class BackgroundFinder {
  * 準備一個函式，估計每個像素位置的背景色。
  * 被角色擋住的地方看不到背景，用旁邊的背景推估
  * @param {number[]} color - 背景色
- * @param {boolean} [followLight] - 亮度慢慢變化的地方要不要也當成背景
+ * @param {object} [options]
+ * @param {boolean} [options.followLight] - 亮度慢慢變化的地方要不要也當成背景
+ * @param {boolean} [options.isClose] - 角色和背景的顏色很接近，見 BackgroundFinder
  * @returns {(canvas: Uint32Array) => Uint32Array} 回傳的陣列每次共用同一塊記憶體
  */
-export function createBackgroundTracer(width, height, color, followLight = true) {
+export function createBackgroundTracer(width, height, color, options) {
   const grid = createGrid(width, height)
   const output = new Uint32Array(width * height)
   return (canvas) => {
     measure(grid, canvas)
-    walk(grid, color, followLight)
+    walk(grid, color, options)
     fillUnknown(grid, color)
     enlarge(grid, output)
     return output
@@ -109,6 +126,29 @@ function measure({ width, height, step, cols, color, count }, canvas) {
   for (let i = 0; i < color.length; i++) color[i] /= count[Math.floor(i / 3)] || 1
 }
 
+/** 和背景只差一點點的顏色裡，平平一片、占畫面最多的那一個占幾成。每個方格看一個像素就好 */
+function measureClose({ width, height, step }, canvas, background) {
+  const [red, green, blue] = background.map(Math.round)
+  const behind = (blue << 16) | (green << 8) | red
+  const amount = new Map()
+  let most = 0
+  let total = 0
+  for (let y = step; y < height; y += step) {
+    for (let x = step; x < width; x += step) {
+      const i = y * width + x
+      const pixel = canvas[i]
+      total++
+      if (pixel >>> 24 === 0 || pixel !== canvas[i - 1] || pixel !== canvas[i - width]) continue
+      const away = colorDistance(pixel, behind)
+      if (away <= EXACT_RANGE || away > MAX_CLOSE) continue
+      const count = (amount.get(pixel) || 0) + 1
+      amount.set(pixel, count)
+      most = Math.max(most, count)
+    }
+  }
+  return most / total
+}
+
 /** 上、左、右三邊出現最多次的顏色 */
 function commonColor({ sides, color, count }) {
   const visible = sides.filter((at) => count[at] > 0)
@@ -127,17 +167,21 @@ function commonColor({ sides, color, count }) {
 }
 
 /** 從最外圈往內走，走得到的方格記在 known。整格透明的地方也走得過去 */
-function walk(grid, background, followLight = true) {
+function walk(grid, background, { followLight = true, isClose = false } = {}) {
   const { outer, color, count, known, paint, queue, cols, rows } = grid
   const isBackground = (at) => {
     if (!followLight) return difference(color, at, background) <= SEED_RANGE
     const light = lightOf(color, at, background)
     return light >= DARKEST && light <= BRIGHTEST && difference(color, at, background, light) <= TINT_RANGE
   }
+  const stepLimit = (at) => {
+    const light = lightOf(color, at, background)
+    if (isClose && light > 1.01) return CLOSE_RANGE // 比背景亮的不會是影子，多半是貼紙外圍的白邊
+    return followLight && light < 0.95 && difference(color, at, background, light) <= SHADE_TINT ? SHADE_STEP : STEP_RANGE
+  }
   // 影子的明暗是慢慢變的，角色的邊緣是突然變的。旁邊只要有一格差很多，就是碰到邊緣了
   const isSmooth = (at) => {
-    const light = lightOf(color, at, background)
-    const limit = followLight && light < 0.95 && difference(color, at, background, light) <= SHADE_TINT ? SHADE_STEP : STEP_RANGE
+    const limit = stepLimit(at)
     for (let side = 0; side < 4; side++) {
       const next = neighbour(at, side, cols, rows)
       if (next >= 0 && count[next] > 0 && differenceBetween(color, at, next) > limit) return false
@@ -164,15 +208,15 @@ function walk(grid, background, followLight = true) {
 
   paint.fill(0)
   start()
-  if (followLight && findPaint(grid, background)) start()
+  if (followLight && findPaint(grid, background, isClose ? CLOSE_RANGE : SEED_RANGE)) start()
 }
 
 /**
  * 影子和灰色角色一樣深的地方，中間沒有邊緣，會一路走進角色身上。
  * 分得出來的線索是影子的深淺一直在變，平塗的角色則是一大片同樣深。
- * 找到的記在 paint
+ * 找到的記在 paint。和背景差 minRange 以上的才看
  */
-function findPaint({ sides, color, count, known, paint, cols, rows }, background) {
+function findPaint({ sides, color, count, known, paint, cols, rows }, background, minRange) {
   const levelOf = (at) => (known[at] && count[at] > 0 ? Math.round(lightOf(color, at, background) * 255) : -1)
   const isFlat = (at) => {
     const x = at % cols
@@ -184,7 +228,7 @@ function findPaint({ sides, color, count, known, paint, cols, rows }, background
   const flat = []
   const amount = new Uint32Array(400)
   for (let at = 0; at < known.length; at++) {
-    if (!known[at] || count[at] === 0 || difference(color, at, background) <= SEED_RANGE || !isFlat(at)) continue
+    if (!known[at] || count[at] === 0 || difference(color, at, background) <= minRange || !isFlat(at)) continue
     flat.push(at)
     amount[levelOf(at)]++
   }

@@ -16,7 +16,8 @@ export function describeChanges({ source, apng, cutout, changes }) {
   if (changes.trimmed) {
     notes.push(`${cutout.state === 'removed' ? '去背後' : ''}裁掉四周的透明空白：LINE 動態貼圖不要留白。`)
   }
-  if (Math.min(apng.width / area.width, apng.height / area.height) > 1.05) {
+  // 角色被去掉一大半時，會有另外的提醒。這時候叫人換大一點的檔案沒有用
+  if (Math.min(apng.width / area.width, apng.height / area.height) > 1.05 && !changes.almostGone) {
     notes.push(`圖案從 ${area.width}×${area.height} 放大到 ${apng.width}×${apng.height}，會變糊。想要清楚一點，請用圖案大一點的${isVideo ? '影片' : ' GIF'}。`)
   }
 
@@ -38,7 +39,7 @@ export function describeChanges({ source, apng, cutout, changes }) {
   // 幀數
   const planned = pictures * repeats
   if (isVideo && pictures === source.frameCount) { // 取到重複的畫面，代表影片本來就沒幾張，已經全部用上
-    notes.push(`從影片裡平均取 ${pictures} 個畫面：LINE 最多收 ${maxFrames} 幀，所以動作會比影片跳一點。`)
+    notes.push(`從影片裡平均取 ${pictures} 個畫面：LINE 最多收 ${maxFrames} 幀。影片原本的畫面比較多的話，動作會跳一點。`)
   }
   if (planned > maxFrames) {
     notes.push(repeats > 1

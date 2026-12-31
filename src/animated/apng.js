@@ -206,14 +206,6 @@ export function inspectApng(file) {
   return info
 }
 
-/** 複製一份「無限循環」的版本，只給網頁預覽用，要下載的檔案不受影響 */
-export function makeEndlessCopy(file) {
-  const copy = file.slice()
-  const start = SIGNATURE.length + 25 // acTL 緊接在 IHDR 後面
-  copy.set(makeChunk('acTL', [copy.subarray(start + 8, start + 12), u32(0)]), start)
-  return copy
-}
-
 function makeChunk(type, parts) {
   const length = parts.reduce((total, part) => total + part.length, 0)
   const chunk = new Uint8Array(length + 12)

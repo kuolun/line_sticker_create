@@ -13,7 +13,8 @@ self.onmessage = ({ data: { source, options } }) => {
       shown = percent
       self.postMessage({ type: 'progress', percent })
     })
-    self.postMessage({ type: 'done', result }, [result.file.buffer])
+    const pictures = new Set(result.frames.map((frame) => frame.pixels.buffer)) // 同一個畫面會用在好幾幀
+    self.postMessage({ type: 'done', result }, [result.file.buffer, ...pictures])
   } catch (error) {
     const message = error instanceof ConvertError
       ? error.message

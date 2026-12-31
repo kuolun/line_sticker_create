@@ -8,8 +8,9 @@ import { parseGif, forEachFrame } from './gifDecoder.js'
 import { planTimeline } from './timeline.js'
 import { BackgroundFinder } from './background.js'
 import { createCutter } from './cutout.js'
+import { choosePockets } from './pockets.js'
 import { fitSize, smallestSize, createResizer } from './resize.js'
-import { exactPalette, reduceColors } from './palette.js'
+import { exactPalette, reduceColors, toColors } from './palette.js'
 import { encodeApng, inspectApng } from './apng.js'
 
 /** 畫面超過 100 萬像素就先縮小。成品最大才 320×270，留更多細節也看不出來，只會變慢 */
@@ -17,6 +18,7 @@ export const MAX_STAGE_PIXELS = 1000000
 const COLOR_STEPS = [256, 128, 64] // 不失真版超過 1MB 時，依序嘗試的顏色數
 const MIN_CLEAR_RATIO = 0.02 // 透明的地方不到 2%，就當成背景還在（白底圖切了圓角也算）
 const MIN_LEFT_RATIO = 0.001 // 去背後剩不到 0.1%，就是整個角色都被去掉了
+const LITTLE_LEFT_RATIO = 0.02 // 剩不到 2%，可能只剩眼睛和嘴巴，要提醒使用者看一下
 const MIN_MOVING_RATIO = 0.0005 // 和第一幀比，明顯不同的地方不到萬分之五，看起來就是不會動
 const NOISE_RANGE = 24 // 影片壓縮會讓靜止的畫面也有小變化，差這麼多以上才算不同
 
@@ -25,7 +27,8 @@ const NOISE_RANGE = 24 // 影片壓縮會讓靜止的畫面也有小變化，差
  * @param {object} [options]
  * @param {'auto'|'on'|'off'} [options.cutout] - 要不要去背。auto 是背景為單一顏色才去
  * @param {'weak'|'normal'|'strong'} [options.strength] - 去背力道
- * @param {Array<{x: number, y: number}>} [options.spots] - 另外要去掉的位置，用原圖寬高的比例表示（0 到 1）
+ * @param {Array<{frame: number, x: number, y: number, width?: number, height?: number}>} [options.spots]
+ *   使用者點過或框過的位置，那裡的空隙或影子也要去掉。frame 是上次結果裡 frames 的 picture，其他用原圖寬高的比例表示（0 到 1）
  * @param {(percent: number) => void} [onProgress]
  */
 export function convert(source, options = {}, onProgress = () => {}) {
@@ -38,14 +41,15 @@ export function convert(source, options = {}, onProgress = () => {}) {
 
   // 第二趟：只留下選中的畫面，之後都用這一份
   const stage = collect(clip, pictures, plan, (ratio) => onProgress(25 + ratio * 10))
-  const cutout = removeBackground(stage, options, (ratio) => onProgress(35 + ratio * 25))
+  const cutout = removeBackground(stage, source.kind, options, (ratio) => onProgress(35 + ratio * 25))
 
   // 四周的透明空白裁掉（LINE 動態貼圖準則：不要留白）。範圍取所有畫面的聯集，圖案才不會晃動
   const area = unionBox(stage.frames.map((frame) => findPattern(frame, stage.width, stage.height)))
+  const pictureOf = (slot) => stage.order.indexOf(slot.frame)
   const makeFile = (size, from, to) => {
     const resize = createResizer(stage.width, area, size.width, size.height)
     const small = stage.frames.map(resize)
-    const frames = plan.slots.map((slot) => small[stage.order.indexOf(slot.frame)])
+    const frames = plan.slots.map((slot) => small[pictureOf(slot)])
     return {
       ...encode(frames, plan, size, (ratio) => onProgress(from + ratio * (to - from))),
       opaque: isOpaque(small),
@@ -59,12 +63,13 @@ export function convert(source, options = {}, onProgress = () => {}) {
   const shrunk = output.file.length > LINE_SPEC.maxBytes && smallest.width < largest.width
   if (shrunk) output = makeFile(smallest, 90, 100)
 
-  const { file, colors, opaque, barelyMoves } = output
+  const { file, frames, colors, opaque, barelyMoves } = output
   const apng = inspectApng(file)
   const view = stage.toView(area)
 
   return {
     file,
+    frames: plan.slots.map((slot, i) => ({ pixels: frames[i], delayMs: slot.delayMs, picture: pictureOf(slot) })), // 預覽用，和檔案裡的一樣
     apng,
     checks: checkSpec(apng),
     source: { kind: source.kind, ...clip.describe() },
@@ -79,7 +84,8 @@ export function convert(source, options = {}, onProgress = () => {}) {
       colors, // null 代表沒有降色
       shrunk,
       opaque,
-      barelyMoves
+      barelyMoves,
+      almostGone: cutout.left < LITTLE_LEFT_RATIO // 沒有去背時 left 是 undefined，比出來是 false
     }
   }
 }
@@ -164,9 +170,12 @@ function collect(clip, pictures, plan, onProgress) {
     height,
     order,
     frames,
-    locate: ({ x, y }) => ({
-      x: Math.floor((x * clip.width - box.x) * scale),
-      y: Math.floor((y * clip.height - box.y) * scale)
+    locate: ({ frame, x, y, width: w = 0, height: h = 0 }) => ({
+      frame,
+      x: Math.min(width - 1, Math.max(0, Math.floor((x * clip.width - box.x) * scale))),
+      y: Math.min(height - 1, Math.max(0, Math.floor((y * clip.height - box.y) * scale))),
+      width: Math.round(w * clip.width * scale),
+      height: Math.round(h * clip.height * scale)
     }),
     toView: (area) => ({
       x: (box.x + area.x / scale) / clip.width,
@@ -179,10 +188,11 @@ function collect(clip, pictures, plan, onProgress) {
 
 /**
  * 去掉純色背景，直接改掉 stage.frames。沒有去的時候畫面不變，用 state 說明原因
- * @returns {{state: 'removed'|'off'|'transparent'|'complex'|'erased', color?: number[], isSolid?: boolean, hits?: boolean[]}}
- *   hits 是 options.spots 的每個位置，有沒有真的去掉東西
+ * @returns {{state: 'removed'|'off'|'transparent'|'complex'|'erased', color?: number[], isSolid?: boolean, left?: number, hits?: string[]}}
+ *   left 是去背後剩下的圖案占畫面幾成。hits 是 options.spots 的每個位置找到了什麼：
+ *   'pocket' 空隙、'shade' 影子、'gone' 本來就已經去掉、'nothing' 是角色，所以沒有動
  */
-function removeBackground(stage, { cutout = 'auto', strength, spots = [] }, onProgress) {
+function removeBackground(stage, kind, { cutout = 'auto', strength = 'normal', spots = [] }, onProgress) {
   if (cutout === 'off') return { state: 'off' }
   if (cutout === 'auto' && !isOpaque(stage.frames)) return { state: 'transparent' }
 
@@ -195,16 +205,39 @@ function removeBackground(stage, { cutout = 'auto', strength, spots = [] }, onPr
   const color = background.color.map(Math.round)
   if (cutout === 'auto' && !isSolid) return { state: 'complex', color, isSolid }
 
-  const cut = createCutter(width, height, background.color, { strength, spots: spots.map(stage.locate) })
-  const results = frames.map((frame, i) => {
-    onProgress(i / frames.length)
-    return cut(frame)
+  const isClose = background.isClose && kind === 'gif' // 影片壓縮後的雜訊就差這麼多，分不了那麼細
+  const cutter = createCutter(width, height, background.color, { strength, isClose })
+  const scans = frames.map((frame, i) => {
+    onProgress(i / frames.length / 2)
+    return cutter.scan(frame)
   })
-  const left = results.reduce((sum, { pixels }) => sum + countVisible(pixels), 0)
-  if (left < width * height * frames.length * MIN_LEFT_RATIO) return { state: 'erased', color, isSolid }
+  const places = spots.map(stage.locate)
+  const { chosen, hits } = choosePockets(scans, places, strength !== 'weak')
+  const visible = scans.reduce((sum, scan, i) => {
+    const pockets = scan.pockets.filter((pocket) => chosen[i].has(pocket.region))
+    return sum + scan.visible - pockets.reduce((area, pocket) => area + pocket.area, 0)
+  }, 0)
+  const left = visible / (width * height * frames.length)
+  if (left < MIN_LEFT_RATIO) return { state: 'erased', color, isSolid }
 
-  stage.frames = results.map(({ pixels }) => pixels)
-  return { state: 'removed', color, isSolid, hits: spots.map((_, i) => results.some(({ hits }) => hits[i])) }
+  // 點的地方不是空隙，就當作是影子（用框的看正中央）。影子會跟著角色移動，其他幀要到對應的位置找
+  const shades = []
+  places.forEach((place, k) => {
+    if (hits[k]) return
+    const { frame } = place
+    const x = place.x + place.width / 2
+    const y = place.y + place.height / 2
+    const [area] = cutter.cut(frames[frame], chosen[frame], [{ x: Math.round(x), y: Math.round(y) }]).shadeAreas
+    hits[k] = area > 0 ? 'shade' : 'nothing'
+    if (area > 0) shades.push({ x: x - scans[frame].center.x, y: y - scans[frame].center.y, maxArea: area * 3 })
+  })
+  frames.forEach((frame, i) => {
+    onProgress((1 + i / frames.length) / 2)
+    const { center } = scans[i]
+    const here = shades.map(({ x, y, maxArea }) => ({ x: Math.round(x + center.x), y: Math.round(y + center.y), maxArea }))
+    frames[i] = cutter.cut(frame, chosen[i], here).pixels
+  })
+  return { state: 'removed', color, isSolid, left, hits }
 }
 
 /** 有圖案的範圍（不算四周的透明空白），整張透明時回傳 null */
@@ -273,7 +306,7 @@ function encode(frames, plan, size, onProgress) {
   // 先試不失真
   const exact = exactPalette(frames)
   let file = encodeApng({ ...options, ...(exact || { frames }), maxBytes: LINE_SPEC.maxBytes })
-  if (file) return { file, colors: null }
+  if (file) return { file, frames, colors: null }
 
   // 超過 1MB 才降色。最後一次不設上限，讓使用者看到超標多少
   for (let i = 0; i < COLOR_STEPS.length; i++) {
@@ -282,7 +315,7 @@ function encode(frames, plan, size, onProgress) {
     const reduced = reduceColors(frames, COLOR_STEPS[i])
     checkMoving(reduced.frames)
     file = encodeApng({ ...options, ...reduced, maxBytes: isLast ? Infinity : LINE_SPEC.maxBytes })
-    if (file) return { file, colors: COLOR_STEPS[i] }
+    if (file) return { file, frames: toColors(reduced), colors: COLOR_STEPS[i] }
   }
 }
 
