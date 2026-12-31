@@ -311,15 +311,15 @@ export function createCutter(width, height, color, { strength = 'normal', spots 
   /** 解出「角色色 × 透明度 + 背景色 ×（1 − 透明度）＝ 這個像素」的透明度。不是這兩色混出來的就回傳 null */
   function unmix(i, pure) {
     if (i === pure) return null
-    let dot = 0
+    let along = 0
     let length = 0
     for (let shift = 0; shift < 24; shift += 8) {
       const behind = (back[i] >>> shift) & 255
       const full = ((front[pure] >>> shift) & 255) - behind
-      dot += (((front[i] >>> shift) & 255) - behind) * full
+      along += (((front[i] >>> shift) & 255) - behind) * full
       length += full * full
     }
-    const alpha = Math.max(0, dot / length)
+    const alpha = Math.max(0, along / length)
     if (alpha >= CLEAREST) return null
 
     // 影片會把相鄰像素的顏色混在一起，越接近背景的地方誤差越大。綠幕的角色不會偏綠，偏綠就是混到背景

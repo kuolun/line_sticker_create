@@ -25,8 +25,9 @@ export async function readVideo(file, onProgress, signal) {
   try {
     await waitFor(video, 'loadedmetadata', signal, () => {
       video.src = url
-      video.load()
+      video.play().catch(() => {}) // iPhone 的 Safari 要播放過，才肯把畫面交出來
     })
+    video.pause()
     if (!video.videoWidth || !video.videoHeight) throw new ConvertError(unsupportedMessage())
     const seconds = await findDuration(video, signal)
 
@@ -75,7 +76,14 @@ async function findDuration(video, signal) {
 
 async function seek(video, time, signal) {
   // 有些瀏覽器回報「跳到了」的時候，畫面還停在前一個，要等到真的換過去再抓
-  const painted = new Promise((resolve) => video.requestVideoFrameCallback?.(resolve))
+  const before = video.currentTime
+  const painted = new Promise((resolve) => {
+    const check = (now, { mediaTime }) => {
+      if (mediaTime > before) resolve()
+      else video.requestVideoFrameCallback(check) // 這是前一個位置的畫面，只是晚到了
+    }
+    video.requestVideoFrameCallback?.(check)
+  })
   await waitFor(video, 'seeked', signal, () => {
     video.currentTime = time
   })

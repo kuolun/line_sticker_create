@@ -14,15 +14,14 @@ const IMAGE_BRANDS = ['heic', 'heix', 'heim', 'heis', 'hevc', 'hevx', 'mif1', 'm
  * @returns {Promise<object>} 給 convert() 用的 source
  */
 export async function openFile(file, onProgress, signal) {
+  if (file.size === 0) throw new ConvertError('這個檔案是空的，沒有內容。請重新下載一次。')
   const head = await readBytes(file.slice(0, 16))
   signal.throwIfAborted()
 
   const kind = recognize(head, file.type)
   if (kind === 'gif') return { kind, bytes: await readBytes(file) }
   if (kind === 'video') return readVideo(file, onProgress, signal)
-  throw new ConvertError(file.size === 0
-    ? '這個檔案是空的，沒有內容。請重新下載一次。'
-    : '這不是 GIF 也不是影片。可以轉的有 GIF 和短影片（MP4、MOV、WebM）。如果檔名看起來沒錯，可能只是改過副檔名，請重新下載原檔。')
+  throw new ConvertError('這不是 GIF 也不是影片。可以轉的有 GIF 和短影片（MP4、MOV、WebM）。如果檔名看起來沒錯，可能只是改過副檔名，請重新下載原檔。')
 }
 
 /**

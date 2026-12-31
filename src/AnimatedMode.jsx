@@ -148,6 +148,7 @@ function AnimatedMode() {
           <h2>步驟 1: 選一個 GIF 或短影片</h2>
           <p className="animated-intro">
             把會動的 GIF 或短影片轉成 LINE 動態貼圖。不需要 API Key，檔案也不會上傳，全部在你的瀏覽器裡完成。
+            <br />
             影片建議 4 秒以內，更長的會加速到 4 秒。
           </p>
           <label
